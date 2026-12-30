@@ -1,0 +1,22 @@
+[workspace]
+members = ["simulation"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+# Sections (make, mesh, weathering) never have each other here; they pass files. What several of them use, such as
+# simulation, stands beside them.
+[package]
+name = "modelique"
+description = "One program for the work around modelling: make things, change meshes, let them age."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[profile.release]
+lto = true
+codegen-units = 1
