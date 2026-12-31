@@ -186,6 +186,28 @@ impl Glb {
         options: Options,
         beside: Option<Beside>,
     ) -> Result<(Glb, Reading), String> {
+        Glb::open(bytes, options, beside, false)
+    }
+
+    // --------------------------------------------------------------------------------
+    /// The same for a model that is only looked at: every point is where
+    /// the scene shows it, those of a skin as its pose holds each of them.
+    /// Nothing of this reading can be saved back.
+    // --------------------------------------------------------------------------------
+    pub fn read_posed(
+        bytes: &[u8],
+        options: Options,
+        beside: Option<Beside>,
+    ) -> Result<Reading, String> {
+        Glb::open(bytes, options, beside, true).map(|(_, reading)| reading)
+    }
+
+    fn open(
+        bytes: &[u8],
+        options: Options,
+        beside: Option<Beside>,
+        posed: bool,
+    ) -> Result<(Glb, Reading), String> {
         let (text, binary) = match bytes.starts_with(b"glTF") {
             true => {
                 // The library takes the length of the header on trust.
@@ -234,7 +256,9 @@ impl Glb {
             binary,
             maps: Vec::new(),
         };
-        let (reading, maps) = Reader::new(&file.document, &file.binary, options.scale)?.parts()?;
+        let mut reader = Reader::new(&file.document, &file.binary, options.scale)?;
+        reader.posed = posed;
+        let (reading, maps) = reader.parts()?;
         file.maps = maps;
         Ok((file, reading))
     }
@@ -267,6 +291,8 @@ struct Reader<'a> {
     // How many numbers may still be taken from tables.
     left: usize,
     notes: BTreeMap<String, usize>,
+    // Whether every point goes where the scene shows it.
+    posed: bool,
 }
 
 impl<'a> Reader<'a> {
@@ -286,6 +312,7 @@ impl<'a> Reader<'a> {
             worlds: chained(&locals, &children)?,
             left: NUMBERS.max(binary.len().saturating_mul(16)),
             notes: BTreeMap::new(),
+            posed: false,
         })
     }
 
@@ -396,11 +423,16 @@ impl<'a> Reader<'a> {
 
             // A skinned mesh stands where its bones hold it; the nodes above it do not move it.
             let mut bound = match entry.mesh().and(entry.skin()) {
+                Some(_) if self.posed => Some(IDENTITY),
                 Some(skin) => Some(self.bound(&skin)?),
                 None => None,
             };
             let mut above = above.filter(|_| bound.is_none());
-            if let Some(held) = bound {
+            if self.posed {
+                // Where all that counts is where things are, each node stands by itself.
+                bound = bound.or(Some(self.worlds[node]));
+                above = None;
+            } else if let Some(held) = bound {
                 let way = inverse(&held).map(|back| multiply(&back, &self.worlds[node]));
                 if way.is_none_or(|way| (0..16).any(|i| (way[i] - IDENTITY[i]).abs() > 1e-6)) {
                     ways.insert(node, way);
@@ -481,6 +513,26 @@ impl<'a> Reader<'a> {
     }
 
     // --------------------------------------------------------------------------------
+    /// The matrix of each joint of a skin: where it stands times its inverse
+    /// bind matrix.
+    // --------------------------------------------------------------------------------
+    fn bones(&mut self, skin: &gltf::Skin) -> Result<Vec<Matrix>, String> {
+        let joints: Vec<usize> = skin.joints().map(|joint| joint.index()).collect();
+        let binds = match skin.inverse_bind_matrices() {
+            Some(table) => self.table(&table, 16)?,
+            None => Vec::new(),
+        };
+        self.spend(joints.len())?;
+
+        let held = joints.iter().enumerate().map(|(at, &joint)| {
+            let bind = binds.get(at * 16..(at + 1) * 16);
+            let bind = bind.and_then(|bind| Matrix::try_from(bind).ok());
+            multiply(&self.worlds[joint], &bind.unwrap_or(IDENTITY))
+        });
+        Ok(held.collect())
+    }
+
+    // --------------------------------------------------------------------------------
     /// Where the bones of a skinned node hold its mesh: the matrix of the first
     /// joint in the scene times its inverse bind matrix.
     // --------------------------------------------------------------------------------
@@ -523,6 +575,12 @@ impl<'a> Reader<'a> {
             None => None,
         };
 
+        // How each bone holds what follows it, where the points are posed.
+        let bones = match node.skin().filter(|_| self.posed) {
+            Some(skin) => Some(self.bones(&skin)?),
+            None => None,
+        };
+
         let mut raw = Vec::new();
         for primitive in source.primitives() {
             let mode = primitive.mode();
@@ -539,6 +597,9 @@ impl<'a> Reader<'a> {
             let mut one = self.primitive(&primitive, skin.as_ref().map(Vec::len))?;
             if let Some(shear) = shear {
                 one.bend(shear);
+            }
+            if let Some(bones) = &bones {
+                one.pose(bones);
             }
             raw.push(one);
         }
@@ -1269,6 +1330,41 @@ struct Raw {
 }
 
 impl Raw {
+    // Puts each point where the bones that it follows hold it, by how much it follows which; one that
+    // follows none stays. A triangle that the pose mirrors is turned, so that it looks the same way out.
+    fn pose(&mut self, bones: &[Matrix]) {
+        let mut mirrored = vec![false; self.co.len()];
+        for (v, co) in self.co.iter_mut().enumerate() {
+            let mut held = [0.0; 16];
+            let mut whole = 0.0;
+            for (joints, weights) in &self.joints {
+                for k in v * 4..v * 4 + 4 {
+                    let bone = usize::try_from(joints[k]).ok().and_then(|at| bones.get(at));
+                    let weight = f64::from(weights[k]);
+                    if let Some(bone) = bone.filter(|_| weight > 0.0) {
+                        held.iter_mut()
+                            .zip(bone)
+                            .for_each(|(held, x)| *held += x * weight);
+                        whole += weight;
+                    }
+                }
+            }
+            if whole <= 0.0 {
+                continue;
+            }
+
+            let [x, y, z] = *co;
+            let [a, b, c, t] = [0, 4, 8, 12].map(|at| [0, 1, 2].map(|i| held[at + i] / whole));
+            *co = [0, 1, 2].map(|i| a[i] * x + b[i] * y + c[i] * z + t[i]);
+            mirrored[v] = dot(a, cross(b, c)) < 0.0;
+        }
+        for triangle in &mut self.triangles {
+            if mirrored[triangle[0] as usize] {
+                triangle.swap(1, 2);
+            }
+        }
+    }
+
     fn bend(&mut self, shear: Shear) {
         for co in &mut self.co {
             *co = shear.apply(*co);

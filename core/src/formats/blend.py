@@ -27,6 +27,10 @@ import bpy
 import numpy as np
 from mathutils import Matrix, Vector
 
+# The color attribute that save writes the selections into, and the color of a face in none. It is not read back.
+COLORS = "modelique_regions"
+BARE = (170, 160, 152)
+
 # The property that holds the values of each kind of attribute, how many numbers one has and their type.
 KINDS = {
     "FLOAT": ("value", 1, np.float32),
@@ -307,7 +311,7 @@ def read_mesh(obj, scale, spec):
     out["normal"] = get(me.corner_normals, "vector", 3, np.float32).reshape(-1, 3)
 
     spec["attributes"] = []
-    skip = OWN | {layer.name for layer in me.uv_layers}
+    skip = OWN | {COLORS} | {layer.name for layer in me.uv_layers}
     for attribute in me.attributes:
         if attribute.name in skip or attribute.name.startswith(".") or attribute.data_type not in KINDS:
             continue
@@ -808,6 +812,9 @@ def rebuild(obj, spec, g, scale):
 
 def move(obj, spec, g, scale):
     write_places(obj, spec, g, scale)
+    # Normals kept against the faces only nearly follow points that were turned in an object of uneven scale.
+    if spec.get("turned"):
+        write_normals(obj.data, spec, g)
     write_ids(obj.data, g)
 
 
@@ -821,8 +828,12 @@ def save(request, folder):
     scale = request["scale"]
     # For each mesh of the file, what its objects are to become: those that become the same stand together.
     meshes = {}
+    added = []
     for number, spec in enumerate(request["parts"]):
         if spec["mode"] == "same":
+            continue
+        if spec["mode"] == "add":
+            added.append((spec, arrays(folder, number)))
             continue
         obj = bpy.data.objects.get(spec["name"])
         if obj is None or obj.type != "MESH":
@@ -848,11 +859,74 @@ def save(request, folder):
             else:
                 notes += rebuild(obj, spec, g, scale)
 
+    materials = {material.name: material for material in bpy.data.materials if not material.library}
+    for spec, g in added:
+        if spec["name"] in bpy.data.objects:
+            raise Refused(f"the file already has an object {spec['name']}, so the part of that name cannot be added; "
+                          "export writes all parts into a new file")
+        me = bpy.data.meshes.new(spec["name"])
+        obj = bpy.data.objects.new(spec["name"], me)
+        bpy.context.scene.collection.objects.link(obj)
+        fill(obj, spec, g, scale, materials)
+        place_object(obj, spec, scale)
+
+    # Objects of one mesh share its colors.
+    painted = {}
+    for spec in request["parts"]:
+        obj = bpy.data.objects.get(spec["name"])
+        if obj is None or obj.type != "MESH" or obj.library or obj.data.library:
+            continue
+        painted.setdefault(obj.data, {}).update({face: color for face, *color in spec["tints"]})
+    for me, tints in painted.items():
+        paint(me, tints)
+
     home = request.get("home")
     if home:
         lead_from(home, request["out"])
     save_file(request["out"], remap=not home)
     return {"notes": notes}
+
+
+def paint(me, tints):
+    """Color the faces of the selections, or take the colors of a save before away where there are none."""
+    layer = me.color_attributes.get(COLORS)
+    if not tints:
+        if layer is not None:
+            me.color_attributes.remove(layer)
+        return
+    if layer is None:
+        me.color_attributes.new(COLORS, "BYTE_COLOR", "CORNER")
+    colors = np.array([(*tints.get(face, BARE), 255) for face in read_ids(me, "face").tolist()], np.float32) / 255
+    corners = np.repeat(colors, get(me.polygons, "loop_total", 1, np.int64), axis=0)
+    me.color_attributes[COLORS].data.foreach_set("color_srgb", corners.ravel())
+    me.color_attributes.active_color = me.color_attributes[COLORS]
+
+
+def fill(obj, spec, g, scale, materials):
+    """Make the empty mesh of `obj` what the model says. `materials` are those there are, by name."""
+    me = obj.data
+    for name in spec["materials"]:
+        if name not in materials:
+            materials[name] = bpy.data.materials.new(name)
+        me.materials.append(materials[name])
+    build(me, g, scale)
+    g, known = in_order(me, spec, g, g["point_id"].tolist(), g["face_id"].tolist())
+    write_places(obj, spec, g, scale)
+    write_values(obj, spec, g, known)
+    # Only normals that Blender would not make by itself are set: set ones stay as they are through later edits.
+    if spec["custom"] and "normal" in g:
+        made = get(me.corner_normals, "vector", 3, np.float32).reshape(-1, 3)
+        if np.abs(made - g["normal"].reshape(-1, 3)).max(initial=0) > 1e-3:
+            me.normals_split_custom_set(g["normal"].astype(np.float32))
+    write_ids(me, g)
+
+
+def place_object(obj, spec, scale):
+    obj.location = [x / scale for x in spec["translation"]]
+    x, y, z, w = spec["rotation"]
+    obj.rotation_mode = "QUATERNION"
+    obj.rotation_quaternion = (w, x, y, z)
+    obj.scale = spec["scale"]
 
 
 def export(request, folder):
@@ -867,28 +941,11 @@ def export(request, folder):
         objects.append(obj)
         if me is None:
             continue
-        for name in spec["materials"]:
-            if name not in materials:
-                materials[name] = bpy.data.materials.new(name)
-            me.materials.append(materials[name])
-        build(me, g, scale)
-        g, known = in_order(me, spec, g, g["point_id"].tolist(), g["face_id"].tolist())
-        write_places(obj, spec, g, scale)
-        write_values(obj, spec, g, known)
-        # Only normals that Blender would not make by itself are set: set ones stay as they are through later edits.
-        if spec["custom"] and "normal" in g:
-            made = get(me.corner_normals, "vector", 3, np.float32).reshape(-1, 3)
-            if np.abs(made - g["normal"].reshape(-1, 3)).max(initial=0) > 1e-3:
-                me.normals_split_custom_set(g["normal"].astype(np.float32))
-        write_ids(me, g)
+        fill(obj, spec, g, scale, materials)
     for obj, spec in zip(objects, request["parts"]):
         if spec["parent"] >= 0:
             obj.parent = objects[spec["parent"]]
-        obj.location = [x / scale for x in spec["translation"]]
-        x, y, z, w = spec["rotation"]
-        obj.rotation_mode = "QUATERNION"
-        obj.rotation_quaternion = (w, x, y, z)
-        obj.scale = spec["scale"]
+        place_object(obj, spec, scale)
     save_file(request["out"])
     return {"notes": []}
 

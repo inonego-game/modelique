@@ -1,0 +1,13 @@
+[package]
+name = "modelique-mesh"
+description = "The mesh that the parts of the mesh section work on, and what they compute with."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelique-core.workspace = true
+glam.workspace = true
+parry3d-f64.workspace = true
+serde_json.workspace = true

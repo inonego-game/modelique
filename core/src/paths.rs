@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : paths.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 Which paths in a work folder a command may write, by the rules of every system a folder may be
@@ -26,6 +26,56 @@ pub(crate) const SCENE: &str = "work/scene.json";
 /// Pictures that were drawn of the folder. They belong to no state.
 // ----------------------------------------------------------------------
 pub(crate) const VIEWS: &str = "work/views/";
+
+// ----------------------------------------------------------------------
+/// Marks of found places. They belong to no state.
+// ----------------------------------------------------------------------
+pub(crate) const MARKS: &str = "work/marks/";
+
+// ------------------------------------------------------------
+/// The named selections and their locks.
+// ------------------------------------------------------------
+pub(crate) const SELECT: &str = "work/select.json";
+
+// ------------------------------------------------------------
+/// The folder of the parts as they came in.
+// ------------------------------------------------------------
+pub(crate) const OPENED: &str = "work/opened";
+
+// ------------------------------------------------------------
+/// The model as it was brought in, for comparing with.
+// ------------------------------------------------------------
+pub(crate) const SOURCE: &str = "work/source/geometry.npz";
+
+// ------------------------------------------------------------
+/// The reference model that was set apart from the parts.
+// ------------------------------------------------------------
+pub(crate) const TARGET: &str = "work/target/geometry.npz";
+
+// ------------------------------------------------------------
+/// Where that reference model stands.
+// ------------------------------------------------------------
+pub(crate) const TARGET_POSE: &str = "work/target/pose.json";
+
+// ------------------------------------------------------------
+/// Which parts are left and right symmetric.
+// ------------------------------------------------------------
+pub(crate) const SYMMETRY: &str = "work/symmetry.json";
+
+// ------------------------------------------------------------
+/// The folder of the left and right pairs of points.
+// ------------------------------------------------------------
+pub(crate) const TWINS: &str = "work/symmetry";
+
+// ------------------------------------------------------------
+/// What the mesh section remembers.
+// ------------------------------------------------------------
+pub(crate) const SHAPING: &str = "work/shaping.json";
+
+// ------------------------------------------------------------
+/// The folder of the reference shapes of parts.
+// ------------------------------------------------------------
+pub(crate) const BASE_SHAPES: &str = "work/shaping";
 
 // ------------------------------------------------------------
 /// Held by who changes the folder.

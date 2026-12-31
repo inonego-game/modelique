@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : mod.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 A small scene built in code for the tests of `render`: a textured ball, a floor, a see-through
@@ -19,10 +19,11 @@ use serde_json::json;
 
 use modelique_core::folder::Folder;
 use modelique_core::image::Picture;
+use modelique_core::marks::{MarkFile, Marks, digest};
 use modelique_core::mesh::{Mesh, Uv};
 use modelique_core::model::Model;
 use modelique_core::npz::{self, Array, Data};
-use modelique_draw::found::{MarkFile, Marks, digest};
+
 use modelique_draw::material::Material;
 use modelique_draw::raster::Surface;
 use modelique_draw::textures::{self, Texels};

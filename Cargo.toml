@@ -1,5 +1,5 @@
 [workspace]
-members = ["core", "daemon", "draw", "gpu", "maps", "mikktspace", "simulation"]
+members = ["core", "daemon", "draw", "gpu", "maps", "mesh/comb", "mesh/core", "mesh/knit", "mesh/mold", "mesh/solve", "mikktspace", "simulation"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,11 @@ modelique-core = { path = "core" }
 modelique-daemon = { path = "daemon" }
 modelique-draw = { path = "draw" }
 modelique-gpu = { path = "gpu" }
+modelique-mesh = { path = "mesh/core" }
+modelique-mesh-comb = { path = "mesh/comb" }
+modelique-mesh-knit = { path = "mesh/knit" }
+modelique-mesh-mold = { path = "mesh/mold" }
+modelique-mesh-solve = { path = "mesh/solve" }
 modelique-mikktspace = { path = "mikktspace" }
 blake3 = "1.8"
 bytemuck = { version = "1.25", features = ["derive"] }
@@ -20,11 +25,13 @@ cc = "1.2"
 crc32fast = "1.5"
 gltf = { version = "1.4", default-features = false, features = ["allow_empty_texture", "extras", "names", "utils"] }
 glam = { version = "0.30", features = ["bytemuck"] }
+indexmap = "2.15"
+parry3d-f64 = { version = "0.31", default-features = false, features = ["required-features", "std", "alloc"] }
 png = "0.18"
 pollster = "1.0"
 serde_json = { version = "1.0", features = ["float_roundtrip", "preserve_order"] }
 toml = { version = "1.2", features = ["preserve_order"] }
-wgpu = "30"
+wgpu = "31"
 zune-jpeg = "0.5"
 
 # Sections (make, mesh, weathering) never have each other here; they pass files. What several of them use, such as
@@ -42,6 +49,10 @@ modelique-core.workspace = true
 modelique-daemon.workspace = true
 modelique-draw.workspace = true
 modelique-gpu.workspace = true
+modelique-mesh.workspace = true
+modelique-mesh-comb.workspace = true
+modelique-mesh-knit.workspace = true
+modelique-mesh-mold.workspace = true
 
 [dev-dependencies]
 serde_json.workspace = true

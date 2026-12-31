@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : files.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 Files through the commands and back: open, cut, undo, save, export and import.
@@ -315,4 +315,95 @@ end_header
     };
     let reading = ply::read(ply.as_bytes(), "part", options).unwrap();
     assert_eq!(reading.model.parts[0].mesh.faces(), 1);
+}
+
+#[test]
+fn a_symmetric_file_is_told_and_each_part_is_kept_as_it_came() {
+    let root = scratch("files-symmetric");
+    let wall =
+        "o wall\nv -1 0 0\nv 0 0 0\nv 1 0 0\nv -1 0 1\nv 0 0 1\nv 1 0 1\nf 1 2 5 4\nf 2 3 6 5\n";
+    fs::write(root.join("wall.obj"), wall).unwrap();
+    let said = ok(&root, "open wall.obj --up z");
+    assert!(said.contains("part wall looks symmetric in x"), "{said}");
+    assert!(!root.join("wall/work/symmetry.json").exists());
+    assert!(root.join("wall/work/opened/0.npz").is_file());
+
+    fs::write(root.join("quads.obj"), QUADS).unwrap();
+    ok(&root, "import quads.obj --into wall --state 1");
+    assert!(root.join("wall/work/opened/1.npz").is_file());
+}
+
+#[test]
+fn an_obj_with_normals_keeps_its_lines_when_only_points_move() {
+    let root = scratch("files-obj-normals");
+    let text = "o sheet\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 2 0 0\nv 2 1 0\n\
+                vn 0 1 0\nvn 0 1 0\nvn 0 1 0\nvn 0 1 0\nvn 0 1 0\nvn 0 1 0\n\
+                f 1//1 2//2 3//3 4//4\nf 2//2 5//5 6//6 3//3\nl 1 6\n";
+    fs::write(root.join("sheet.obj"), text).unwrap();
+    ok(&root, "open sheet.obj --up z --into work");
+    let work = root.join("work");
+    let folder = Folder::open(&work).unwrap();
+    let mut edit = folder.edit(1, &mut |_| {}).unwrap();
+    let mut changed = edit.model().unwrap();
+    changed.parts[0].mesh.co[0][2] += 0.5;
+    edit.put_model(&changed).unwrap();
+    edit.commit("move", &mut |_| {}).unwrap();
+
+    ok(&work, "save --out ../out.obj");
+    let saved = fs::read_to_string(root.join("out.obj")).unwrap();
+    let starts = |word: &str| saved.lines().filter(|line| line.starts_with(word)).count();
+    assert_eq!((starts("v "), starts("vn "), starts("l ")), (6, 6, 1));
+    for line in ["f 1//1 2//2 3//3 4//4", "f 2//2 5//5 6//6 3//3", "l 1 6"] {
+        assert!(saved.lines().any(|saved| saved == line), "{saved}");
+    }
+    // The surface turned at the moved point and beside it, and their normals with it.
+    assert!(
+        saved
+            .lines()
+            .any(|line| line.starts_with("vn ") && line != "vn 0 1 0")
+    );
+    assert!(saved.contains("v 0 0 0.5"), "{saved}");
+}
+
+#[test]
+fn a_normal_that_corners_share_is_split_where_they_turn_apart() {
+    let root = scratch("files-obj-shared-normal");
+    let text = "o sheet\nv 0 0 0\nv 1 0 0\nv 1 1 0\nv 0 1 0\nv 2 0 0\nv 2 1 0\n\
+                vn 0 0 1\nf 1//1 2//1 3//1 4//1\nf 2//1 5//1 6//1 3//1\nl 1 6\n";
+    fs::write(root.join("sheet.obj"), text).unwrap();
+    ok(&root, "open sheet.obj --up z --into work");
+    let work = root.join("work");
+    let folder = Folder::open(&work).unwrap();
+    let mut edit = folder.edit(1, &mut |_| {}).unwrap();
+    let mut changed = edit.model().unwrap();
+    changed.parts[0].mesh.co[0][2] += 0.5;
+    edit.put_model(&changed).unwrap();
+    edit.commit("move", &mut |_| {}).unwrap();
+
+    ok(&work, "save --out ../out.obj");
+    let saved = fs::read_to_string(root.join("out.obj")).unwrap();
+    let lines: Vec<&str> = saved.lines().collect();
+    let count = |word: &str| lines.iter().filter(|line| line.starts_with(word)).count();
+    // Points and lines stay; the corners that did not turn keep their normal.
+    assert_eq!((count("v "), count("l ")), (6, 1), "{saved}");
+    assert!(count("vn ") > 1, "{saved}");
+    assert!(saved.contains(" 5//1 6//1 "), "{saved}");
+    assert!(lines.contains(&"l 1 6"), "{saved}");
+}
+
+#[test]
+fn a_model_without_faces_is_refused_with_the_reason() {
+    let root = scratch("files-empty");
+    let mut empty = Model::default();
+    empty.add_part("new", Default::default());
+    Folder::create(&root.join("work"), &empty, &[], &mut |_| {}).unwrap();
+    for ending in ["obj", "glb"] {
+        let said = call(
+            &root.join("work"),
+            &format!("export --out ../none.{ending}"),
+        )
+        .unwrap_err();
+        assert!(said.contains("no part has faces"), "{said}");
+        assert!(!root.join(format!("none.{ending}")).exists());
+    }
 }

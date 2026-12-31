@@ -10,7 +10,7 @@ parts, points and faces.
 Inside the folder Z is up and lengths are in metres. A number that was used is not used again.
 ========================================================================= BLOCK_HEADER_END */
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use crate::carry::{Change, Lost, Origin, carried};
 use crate::mesh::Mesh;
@@ -100,6 +100,33 @@ pub struct Part {
 
     pub(crate) next_point: u32,
     pub(crate) next_face: u32,
+    pub(crate) trail: Trail,
+}
+
+// ============================================================
+/// What the reshapes of a part did to its numbers since it was read, for
+/// what refers to them. Not a part of what the part is.
+// ============================================================
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Trail(pub(crate) Vec<Step>);
+
+// ============================================================
+/// What one reshape did to the numbers.
+// ============================================================
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Step {
+    // Each new point with the old ones it came from and their shares.
+    pub(crate) made: Vec<(u32, Vec<(u32, f64)>)>,
+    // Each old point that is gone into another one, and that one.
+    pub(crate) merged: HashMap<u32, u32>,
+    // Each new face with the old one it was made of.
+    pub(crate) faces: Vec<(u32, u32)>,
+}
+
+impl PartialEq for Trail {
+    fn eq(&self, _: &Trail) -> bool {
+        true
+    }
 }
 
 // ======================================================================
@@ -187,6 +214,7 @@ impl Model {
             origin: None,
             next_point: after(&mesh.point_id),
             next_face: after(&mesh.face_id),
+            trail: Trail::default(),
             mesh,
         });
         id
@@ -243,6 +271,8 @@ impl Model {
         mesh.face_id = numbers(&change.keeps_faces, &part.mesh.face_id, &mut next_face);
         mesh.check()?;
 
+        let step = step(&part.mesh, &mesh, change);
+        part.trail.0.push(step);
         part.origin = part
             .origin
             .as_ref()
@@ -331,4 +361,45 @@ impl Model {
     }
 
     // endregion: checks
+}
+
+// ------------------------------------------------------------
+/// What a change did to the numbers of a mesh.
+// ------------------------------------------------------------
+fn step(old: &Mesh, new: &Mesh, change: &Change) -> Step {
+    let still: HashSet<u32> = change.keeps_points.iter().flatten().copied().collect();
+    let mut out = Step::default();
+    let mut merged: HashMap<u32, (f64, u32)> = HashMap::new();
+    for (at, shares) in change.origin.points.iter().enumerate() {
+        let number = new.point_id[at];
+        if change.keeps_points[at].is_none() {
+            let shares = shares
+                .iter()
+                .map(|&(from, share)| (old.point_id[from as usize], share));
+            out.made.push((number, shares.collect()));
+        }
+        // A point that is nowhere else any more went into the one that has the most of it.
+        for &(from, share) in shares.iter().filter(|share| !still.contains(&share.0)) {
+            let into = merged
+                .entry(old.point_id[from as usize])
+                .or_insert((share, number));
+            if share > into.0 {
+                *into = (share, number);
+            }
+        }
+    }
+    out.merged = merged
+        .into_iter()
+        .map(|(from, (_, into))| (from, into))
+        .collect();
+
+    for (at, from) in change.origin.faces.iter().enumerate() {
+        if change.keeps_faces[at].is_none()
+            && let Some(from) = from
+        {
+            out.faces
+                .push((new.face_id[at], old.face_id[*from as usize]));
+        }
+    }
+    out
 }

@@ -40,6 +40,7 @@ struct In {
     @location(2) uv: vec2f,
     @location(3) tangent: vec4f,
     @location(4) tint: vec4f,
+    @location(5) face_way: vec3f,
 };
 
 struct Out {
@@ -49,16 +50,17 @@ struct Out {
     @location(2) uv: vec2f,
     @location(3) tangent: vec4f,
     @location(4) tint: vec4f,
+    @location(5) face_way: vec3f,
 };
 
 @vertex
 fn vs(v: In) -> Out {
-    return Out(frame.view * vec4f(v.position, 1.0), v.position, v.normal, v.uv, v.tangent, v.tint);
+    return Out(frame.view * vec4f(v.position, 1.0), v.position, v.normal, v.uv, v.tangent, v.tint, v.face_way);
 }
 
 @vertex
 fn vs_sun(v: In) -> Out {
-    return Out(frame.sun_view * vec4f(v.position, 1.0), v.position, v.normal, v.uv, v.tangent, v.tint);
+    return Out(frame.sun_view * vec4f(v.position, 1.0), v.position, v.normal, v.uv, v.tangent, v.tint, v.face_way);
 }
 
 fn cut_out(uv: vec2f) {
@@ -122,6 +124,10 @@ fn fs(v: Out, @builtin(front_facing) front: bool) -> @location(0) vec4f {
     let mode = frame.to_eye.w;
 
     if mode == SOLID {
+        // One way for the whole face: the two triangles of a bent one would show as two faces.
+        if dot(v.face_way, v.face_way) > 0.0 {
+            flat_way = normalize(v.face_way);
+        }
         if dot(flat_way, frame.to_eye.xyz) < 0.0 {
             flat_way = -flat_way;
         }

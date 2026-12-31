@@ -1,14 +1,14 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : main.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 Entry of the program. It hands the words of the command line, what is known about the caller and the
 table of every section to the daemon side, which has a command run there or here.
 
 # Notes and constraints
-This is the only place that reads the state of the process. No section has been moved in yet, so their
-tables are empty.
+This is the only place that reads the state of the process. The table of the mesh section is put
+together here from those of its parts; the other sections have not been moved in, so theirs are empty.
 ========================================================================= BLOCK_HEADER_END */
 
 use std::collections::BTreeMap;
@@ -64,10 +64,35 @@ fn main() -> ExitCode {
         .filter_map(|(name, value)| Some((name.into_string().ok()?, value.into_string().ok()?)))
         .collect();
 
-    // `render` and those of the daemon stand with the shared commands, but their code is elsewhere.
+    // `check`, `render` and those of the daemon stand with the shared commands, but their code is elsewhere.
     let mut sections = SECTIONS.to_vec();
-    let added = [modelique_draw::RENDER, STATUS, STOP];
-    sections[0].commands = [SHARED.commands, &added].concat().leak();
+    let added = [
+        modelique_mesh::CHECK_ALL,
+        modelique_draw::RENDER,
+        STATUS,
+        STOP,
+    ];
+    let mut shared = [SHARED.commands, &added].concat();
+    // `open` can set the source of the mesh section too.
+    for command in &mut shared {
+        if command.name == modelique_mesh::OPEN.name {
+            *command = modelique_mesh::OPEN;
+        }
+    }
+    sections[0].commands = shared.leak();
+    let mesh = [
+        MESH.commands,
+        modelique_mesh::COMMANDS,
+        modelique_mesh_comb::COMMANDS,
+        modelique_mesh_mold::COMMANDS,
+        modelique_mesh_knit::COMMANDS,
+    ];
+    if let Some(section) = sections
+        .iter_mut()
+        .find(|section| section.name == MESH.name)
+    {
+        section.commands = mesh.concat().leak();
+    }
 
     let mut daemon = Daemon::new(std::env::current_exe().unwrap_or_default(), sections);
     daemon.card = Card {

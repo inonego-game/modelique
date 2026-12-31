@@ -12,7 +12,7 @@ runs and ends it with itself, with the current folder and the variables of whoev
 those of this process. Scripts inside an opened file are not run.
 ========================================================================= BLOCK_HEADER_END */
 
-use std::collections::{BTreeMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs;
 use std::io::{BufRead, BufReader, PipeReader, Read, Write};
 use std::path::{Path, PathBuf};
@@ -291,24 +291,70 @@ fn mesh(spec: &Value, mut found: BTreeMap<String, Array>) -> Result<Mesh, String
 
 // region: writing
 
+// ============================================================
+/// What `save` writes into the file that a model was read from.
+// ============================================================
+pub struct Save<'a> {
+    // ------------------------------------------------------------
+    /// The file that Blender opens.
+    // ------------------------------------------------------------
+    pub file: &'a Path,
+
+    // ------------------------------------------------------------
+    /// Where the new file goes.
+    // ------------------------------------------------------------
+    pub out: &'a Path,
+
+    // ------------------------------------------------------------
+    /// The model as it was read from the file.
+    // ------------------------------------------------------------
+    pub then: &'a Model,
+
+    // ----------------------------------------------------------------------
+    /// The model that the file is to hold. Its parts that were not read from
+    /// the file are added as objects of their own.
+    // ----------------------------------------------------------------------
+    pub now: &'a Model,
+
+    // ------------------------------------------------------------
+    /// What one unit of the file is in metres.
+    // ------------------------------------------------------------
+    pub scale: f64,
+
+    // ------------------------------------------------------------
+    /// The folder the file stood in, when `file` is a copy of it.
+    // ------------------------------------------------------------
+    pub home: Option<&'a Path>,
+
+    // --------------------------------------------------------------------------------
+    /// The parts that were turned as a whole. Where their faces are the same,
+    /// Blender's own normals would not turn exactly with them.
+    // --------------------------------------------------------------------------------
+    pub turned: &'a HashSet<u32>,
+
+    // ----------------------------------------------------------------------
+    /// The color of each face in a selection, by part and face numbers.
+    // ----------------------------------------------------------------------
+    pub tints: &'a HashMap<u32, BTreeMap<u32, [u8; 3]>>,
+}
+
 impl Blend {
     // ----------------------------------------------------------------------
-    /// Put the meshes of `now` into the file in the place of those that
-    /// were read as `then`, and write it to `out`. `home` is the folder
-    /// the file stood in, when `file` is a copy of it elsewhere. Returns
-    /// what of the file could not be kept.
+    /// Put the meshes of the model into the file in the place of those that
+    /// were read from it, and write it. Returns what of the file could not be
+    /// kept.
     // ----------------------------------------------------------------------
-    #[expect(clippy::too_many_arguments)]
-    pub fn save(
-        &self,
-        blender: &mut Blender,
-        file: &Path,
-        out: &Path,
-        then: &Model,
-        now: &Model,
-        scale: f64,
-        home: Option<&Path>,
-    ) -> Result<Vec<String>, String> {
+    pub fn save(&self, blender: &mut Blender, save: &Save) -> Result<Vec<String>, String> {
+        let &Save {
+            file,
+            out,
+            then,
+            now,
+            scale,
+            home,
+            turned,
+            tints,
+        } = save;
         let desk = blender.desk()?;
         let mut parts = Vec::new();
         for (number, spec) in self.parts.iter().enumerate() {
@@ -331,12 +377,42 @@ impl Blend {
                 desk.put(number, &new.mesh, &mut request, &kinds)?;
                 request["custom"] = json!(custom);
             }
+            if turned.contains(&(number as u32)) {
+                request["turned"] = json!(true);
+            }
+            request["tints"] = painted(tints.get(&(number as u32)));
+            parts.push(request);
+        }
+        for part in now
+            .parts
+            .iter()
+            .filter(|part| then.part(part.id()).is_none())
+        {
+            let mut request = json!({
+                "name": part.name,
+                "mode": "add",
+                "translation": part.place.translation,
+                "rotation": part.place.rotation,
+                "scale": part.place.scale,
+                "materials": part.materials,
+                "custom": part.mesh.normal.is_some(),
+            });
+            request["tints"] = painted(tints.get(&part.id()));
+            desk.put(parts.len(), &part.mesh, &mut request, &[])?;
             parts.push(request);
         }
         let request = json!({"do": "save", "file": file, "home": home, "out": out, "scale": scale, "parts": parts});
         let reply = blender.ask(&desk, &request)?;
         Ok(texts(&reply["notes"]))
     }
+}
+
+// The colors of the faces of a part as the program takes them: face number, red, green, blue.
+fn painted(tints: Option<&BTreeMap<u32, [u8; 3]>>) -> Value {
+    let faces = tints.into_iter().flatten();
+    faces
+        .map(|(&face, &[r, g, b])| json!([face, r, g, b]))
+        .collect()
 }
 
 // --------------------------------------------------------------------------------

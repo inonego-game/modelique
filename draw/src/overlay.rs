@@ -18,7 +18,7 @@ use std::collections::HashMap;
 
 use glam::DVec3;
 
-use crate::found::Colour;
+use modelique_core::marks::Colour;
 
 // ------------------------------------------------------------
 /// Colour of the edges of faces.

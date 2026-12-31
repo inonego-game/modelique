@@ -1,17 +1,90 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : camera.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
-Looking at a model along straight lines from one side, and pointing that look at a part of it.
+Looking at a model along straight lines from one side, pointing that look at a part of it, and the
+side of a model that counts as its front.
 
 # Notes and constraints
-Z is up and the front is -y. A picture is square. The same options on the same points give the
-same camera; `command.rs` frames them together with how the folder was made, so that a pixel of an
-earlier picture names the same place while the points stay within that.
+Z is up. A camera counts its yaw from -y; a folder with another front adds `Front::yaw` to the yaw
+it was asked for. A picture is square. The same options on the same points give the same camera.
+Nothing here needs the graphics card, so a command can trace a pixel back without drawing.
 ========================================================================= BLOCK_HEADER_END */
 
 use glam::{DMat4, DVec3, DVec4};
+
+// ================================================================================
+/// The side of a model that looks towards who sees it from the front.
+// ================================================================================
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum Front {
+    /// -y, as Blender counts.
+    #[default]
+    NegativeY,
+    /// +y.
+    PositiveY,
+    /// -x.
+    NegativeX,
+    /// +x.
+    PositiveX,
+}
+
+impl Front {
+    // ------------------------------------------------------------
+    /// The words that name the sides.
+    // ------------------------------------------------------------
+    pub const NAMES: [&str; 4] = ["-y", "+y", "-x", "+x"];
+
+    // ------------------------------------------------------------
+    /// The side that a word names.
+    // ------------------------------------------------------------
+    pub fn parse(word: &str) -> Option<Front> {
+        let sides = [
+            Front::NegativeY,
+            Front::PositiveY,
+            Front::NegativeX,
+            Front::PositiveX,
+        ];
+        sides.into_iter().find(|side| side.name() == word)
+    }
+
+    // ------------------------------------------------------------
+    /// The word of the side.
+    // ------------------------------------------------------------
+    pub fn name(self) -> &'static str {
+        match self {
+            Front::NegativeY => "-y",
+            Front::PositiveY => "+y",
+            Front::NegativeX => "-x",
+            Front::PositiveX => "+x",
+        }
+    }
+
+    // --------------------------------------------------------------------------------
+    /// The side as a direction, from the model to the one who looks at it.
+    // --------------------------------------------------------------------------------
+    pub fn facing(self) -> [f64; 3] {
+        match self {
+            Front::NegativeY => [0.0, -1.0, 0.0],
+            Front::PositiveY => [0.0, 1.0, 0.0],
+            Front::NegativeX => [-1.0, 0.0, 0.0],
+            Front::PositiveX => [1.0, 0.0, 0.0],
+        }
+    }
+
+    // ----------------------------------------------------------------------
+    /// The yaw of the camera that sees this side from the front.
+    // ----------------------------------------------------------------------
+    pub fn yaw(self) -> f64 {
+        match self {
+            Front::NegativeY => 0.0,
+            Front::PositiveX => 90.0,
+            Front::PositiveY => 180.0,
+            Front::NegativeX => 270.0,
+        }
+    }
+}
 
 // ================================================================================
 /// A look at the model: where it comes from and how much of it is seen.
@@ -90,6 +163,16 @@ impl Camera {
             half - from.dot(self.up) * per,
             from.dot(self.to),
         )
+    }
+
+    // ----------------------------------------------------------------------
+    /// The place that is seen at a pixel, on the plane through the middle
+    /// of the picture: what `project` gives the pixel for, without depth.
+    // ----------------------------------------------------------------------
+    pub fn place(&self, x: f64, y: f64) -> DVec3 {
+        let half = f64::from(self.res) / 2.0;
+        let per = self.size / half;
+        self.center + self.right * ((x - half) * per) + self.up * ((half - y) * per)
     }
 
     // ----------------------------------------------------------------------
@@ -267,6 +350,25 @@ mod tests {
         let points = [DVec3::X, DVec3::NEG_X];
         aimed.center_under([wall(0.0)].into_iter(), points.into_iter(), 2.0, 2.0);
         assert_eq!(aimed.center, DVec3::NEG_X);
+    }
+
+    #[test]
+    fn a_front_is_the_side_that_is_seen_first() {
+        for (front, way) in [
+            (Front::NegativeY, DVec3::NEG_Y),
+            (Front::PositiveY, DVec3::Y),
+            (Front::NegativeX, DVec3::NEG_X),
+            (Front::PositiveX, DVec3::X),
+        ] {
+            let camera = Camera::new(front.yaw(), 0.0, 100);
+            assert!((camera.to - way).length() < 1e-12, "{}", front.name());
+            assert_eq!(Front::parse(front.name()), Some(front));
+        }
+
+        let mut camera = Camera::new(33.0, 21.0, 200);
+        camera.size = 0.7;
+        let at = camera.project(camera.place(31.0, 77.0));
+        assert!((at.x - 31.0).abs() < 1e-9 && (at.y - 77.0).abs() < 1e-9);
     }
 
     #[test]

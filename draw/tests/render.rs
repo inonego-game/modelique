@@ -23,9 +23,11 @@ use modelique_core::folder::Folder;
 use modelique_core::image::Picture;
 use modelique_core::mesh::{Mesh, Uv};
 use modelique_core::model::Model;
+use modelique_core::reference::Reference;
 use modelique_core::run::{Context, run};
+use modelique_core::views::reference_digest;
 use modelique_draw::RENDER;
-use modelique_draw::camera::Camera;
+use modelique_draw::camera::{Camera, Front};
 use modelique_draw::raster::{Light, Shading, Stage, upload};
 use modelique_draw::shape::Shape;
 use modelique_draw::traced::missing;
@@ -262,6 +264,23 @@ fn numbers_marks_and_selections() {
         "--region top --ids rim --size 700 --yaw 20 --pitch 35",
     );
 
+    // A selection that is asked for shows, without --shading.
+    let words = "--region top --views front --size 600";
+    let (asked, _, _) = picture(&root, "region-asked", words);
+    let (solid, _, _) = picture(&root, "region-solid", &format!("{words} --shading solid"));
+    assert!(asked.pixels == solid.pixels, "the selection is not shown");
+
+    // The second side of a rim is darker.
+    let select = root.join("work/select.json");
+    let mut found: Value = serde_json::from_slice(&fs::read(&select).expect("read")).expect("JSON");
+    found["regions"]["top"]["other_side"] = found["regions"]["top"]["faces"].clone();
+    fs::write(&select, found.to_string()).expect("written");
+    let (second, _, _) = picture(&root, "region-second", words);
+    assert!(
+        asked.pixels != second.pixels,
+        "the second side looks like the first"
+    );
+
     let (marked, _, ran) = picture(&root, "marks", "--marks check --size 700 --yaw 15");
     assert!(ran.out.contains("red: open border"), "{}", ran.out);
     assert!(count(&marked, [230, 30, 30]) > 20, "marked edges");
@@ -370,6 +389,40 @@ fn the_reference_model_beside_and_around() {
 }
 
 #[test]
+fn the_front_and_the_set_reference_of_the_folder_are_drawn() {
+    if !can_draw() {
+        return;
+    }
+
+    let root = folder("front");
+    let work = Folder::open(&root).expect("a folder");
+    let mut edit = work.edit(1, &mut |_| {}).expect("held");
+    let mut shaping = edit.shaping().expect("shaping");
+    shaping.set_front(Front::PositiveX);
+    edit.put_shaping(&shaping).expect("written");
+    let reference = Reference {
+        co: vec![[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]],
+        corners: vec![0, 1, 2],
+        ends: vec![3],
+        ..Reference::default()
+    };
+    edit.put_reference(&reference).expect("written");
+    edit.commit("set", &mut |_| {}).expect("a step");
+
+    let (_, record, _) = picture(&root, "front", "--views front --size 300");
+    assert_eq!(record["panes"][0]["yaw"], 90.0, "{record}");
+    assert!(record["panes"][0]["of"]["body"].is_string(), "{record}");
+
+    let (_, record, _) = picture(&root, "set", "--on source --size 300");
+    let shown = record["panes"][0]["reference"].as_str();
+    assert_eq!(
+        shown,
+        Some(reference_digest(&reference).as_str()),
+        "{record}"
+    );
+}
+
+#[test]
 fn what_cannot_be_done_is_said() {
     let root = folder("errors");
     let refused = |words: &str, said: &str| {
@@ -442,6 +495,20 @@ fn step(root: &Path, did: &str, change: impl FnOnce(&mut Model)) {
     edit.commit(did, &mut |_| {}).expect("a step");
 }
 
+// --------------------------------------------------------------------------------
+/// Stretches the ball along x, but for the band that the scene locks.
+// --------------------------------------------------------------------------------
+fn stretch_body(model: &mut Model, by: f64) {
+    let id = model.part_named("body").expect("body").id();
+    let part = model.part_mut(id).expect("body");
+    // The rings 3 to 5 of the ball, as `scene::build` selects and locks them.
+    for (at, point) in part.mesh.co.iter_mut().enumerate() {
+        if !(65..=160).contains(&at) {
+            point[0] *= by;
+        }
+    }
+}
+
 #[test]
 fn before_and_after_from_the_history_of_the_folder() {
     if !can_draw() {
@@ -467,12 +534,7 @@ fn before_and_after_from_the_history_of_the_folder() {
         "{answer}"
     );
 
-    step(&root, "widen the body", |model| {
-        let id = model.part_named("body").expect("body").id();
-        for point in &mut model.part_mut(id).expect("body").mesh.co {
-            point[0] *= 1.3;
-        }
-    });
+    step(&root, "widen the body", |model| stretch_body(model, 1.3));
     // A part that was not there, then the same part with a point more.
     let flag = |model: &mut Model, co: &[[f64; 3]]| {
         model.parts.retain(|part| part.name != "flag");
@@ -638,6 +700,59 @@ fn a_small_face_far_from_the_origin_looks_its_own_way() {
     }
 }
 
+// ----------------------------------------------------------------------
+/// A bent quad is one face in solid shading, not its two triangles.
+// ----------------------------------------------------------------------
+#[test]
+fn a_bent_face_is_one_colour_in_solid_shading() {
+    let co = [
+        [0.0, 0.0, 0.0],
+        [2.0, 1.0, 0.0],
+        [2.0, 0.0, 2.0],
+        [0.0, 1.0, 2.0],
+    ];
+    let mut model = Model::default();
+    model.add_part("bent", Mesh::new(co.to_vec(), &[vec![0, 1, 2, 3]]));
+    let shape = Shape::of(&model, |_| true, |_| (0, false));
+    let (_, texels, surfaces) = scene::in_memory();
+    let light = Light {
+        sun: [-0.35, -0.72, 0.6].into(),
+        strength: 1.0,
+        ambient: 0.4,
+        shadows: false,
+    };
+    let mut camera = Camera::new(25.0, 20.0, 256);
+    camera.frame(shape.points.iter().copied(), 0.1);
+
+    let gpu = match open(Purpose::Drawing, Wanted::default()) {
+        Ok(gpu) => gpu,
+        Err(error) => {
+            skip::missing(&error);
+            return;
+        }
+    };
+    let on_card: Vec<_> = texels
+        .iter()
+        .map(|picture| Arc::new(upload(&gpu, picture).expect("a picture on the card")))
+        .collect();
+    let mut stage =
+        Stage::new(gpu, &shape, &surfaces, &on_card, &[], light, [28, 30, 38]).expect("prepare");
+    let drawn = stage.draw(&camera, Shading::Solid, true).expect("draw");
+
+    // The pixels well inside the face: those whose neighbours are all covered.
+    let covered = |x: usize, y: usize| drawn.near[y * 256 + x] > -1e29;
+    let mut colours = BTreeMap::new();
+    for y in 2..254 {
+        for x in 2..254 {
+            if (y - 2..=y + 2).all(|y| (x - 2..=x + 2).all(|x| covered(x, y))) {
+                let at = (y * 256 + x) * 4;
+                *colours.entry(drawn.rgba[at..at + 3].to_vec()).or_insert(0) += 1;
+            }
+        }
+    }
+    assert_eq!(colours.len(), 1, "{colours:?}");
+}
+
 // --------------------------------------------------------------------------------
 /// The same scene drawn by each way to the card comes out the same, but
 /// for the last bit of a few borders.
@@ -762,12 +877,7 @@ fn an_earlier_pixel_names_the_same_place_later() {
     let views = "--yaw 35 --pitch 20 --size 400";
     let (_, made, _) = picture(&root, "made", views);
 
-    step(&root, "narrow the body", |model| {
-        let id = model.part_named("body").expect("body").id();
-        for point in &mut model.part_mut(id).expect("body").mesh.co {
-            point[0] *= 0.6;
-        }
-    });
+    step(&root, "narrow the body", |model| stretch_body(model, 0.6));
 
     // Framed with how the folder was made, whether or not that is drawn.
     let (_, after, _) = picture(&root, "after", views);
@@ -799,7 +909,7 @@ fn a_picture_path_may_start_at_a_dot() {
 
 // --------------------------------------------------------------------------------
 /// Where the parts shown have no faces yet, the reference is still drawn
-/// beside them.
+/// beside them, and alone they are drawn empty.
 // --------------------------------------------------------------------------------
 #[test]
 fn an_empty_part_stands_beside_the_source() {
@@ -818,6 +928,6 @@ fn an_empty_part_stands_beside_the_source() {
         assert_eq!(panes(&record), ["source", "mesh", "source", "mesh"]);
     }
 
-    let ran = render(&root, "bare");
-    assert!(ran.err.contains("nothing to draw"), "{}", ran.err);
+    let (_, record, _) = picture(&root, "alone", "bare --views front --size 200");
+    assert_eq!(panes(&record), ["mesh"]);
 }

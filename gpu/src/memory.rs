@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : memory.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 Buffers and textures that are counted against a limit, and bringing bytes to and from them.
@@ -13,6 +13,7 @@ Only what is made through these functions counts.
 use std::ops::Deref;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::sync_channel;
 
 use wgpu::{BufferUsages, MapMode};
 
@@ -251,26 +252,46 @@ impl Gpu {
             let mut encoder = self.device().create_command_encoder(&Default::default());
             encoder.copy_buffer_to_buffer(buffer, 0, &back, 0, buffer.size());
             self.submit(encoder.finish())?;
-            self.mapped(&back)
+            self.mapped(&back, Vec::new())
         })
     }
 
-    fn mapped(&self, buffer: &wgpu::Buffer) -> Result<Vec<u8>, Error> {
-        buffer.map_async(MapMode::Read, .., |_| ());
+    // ----------------------------------------------------------------------
+    /// The bytes of a `MAP_READ` buffer, once the card has done what was
+    /// sent and not waited for.
+    // ----------------------------------------------------------------------
+    pub(crate) fn mapped(
+        &self,
+        buffer: &wgpu::Buffer,
+        mut sent: Vec<wgpu::SubmissionIndex>,
+    ) -> Result<Vec<u8>, Error> {
+        let (tell, told) = sync_channel(1);
+        buffer.map_async(MapMode::Read, .., move |done| {
+            let _ = tell.send(done.is_ok());
+        });
         // An empty submission gives an index to wait on, so that the mapping is waited for with the limit too.
-        let index = self.queue().submit([]);
-        self.wait(index, crate::gpu::WAIT)?;
+        let done = self.send([]).and_then(|index| {
+            sent.push(index);
+            self.wait_all(sent)
+        });
+        let bytes = done.and_then(|()| {
+            // Another thread's wait may be the one that calls back, a moment after ours returned.
+            let _ = told.recv_timeout(crate::gpu::WAIT);
+            let view = buffer.get_mapped_range(..).map_err(|error| {
+                self.alive().err().unwrap_or(Error::Work {
+                    name: "read back".to_string(),
+                    message: error.to_string(),
+                })
+            })?;
+            Ok(view.to_vec())
+        });
 
-        let view = buffer.get_mapped_range(..).map_err(|error| {
-            self.alive().err().unwrap_or(Error::Work {
-                name: "read back".to_string(),
-                message: error.to_string(),
-            })
-        })?;
-        let bytes = view.to_vec();
-        drop(view);
-        buffer.unmap();
-        Ok(bytes)
+        // Also where it failed, so that a buffer that is kept can be asked for again.
+        if self.alive().is_ok() {
+            buffer.unmap();
+        }
+
+        bytes
     }
 
     // endregion: Buffers
@@ -377,7 +398,7 @@ impl Gpu {
             encoder.copy_texture_to_buffer(texture.as_image_copy(), to, size);
             self.submit(encoder.finish())?;
 
-            let padded = self.mapped(&back)?;
+            let padded = self.mapped(&back, Vec::new())?;
             Ok(padded
                 .chunks(apart as usize)
                 .flat_map(|line| &line[..row as usize])

@@ -6,8 +6,12 @@ Updated : 2026-12-31
 The commands that take files in and give files out: open, import, save and export.
 
 # Notes and constraints
-A file that was brought in is never written over. `save` builds on the copy kept in import/. A new
+A file that was brought in is never written over. `save` builds on the copy kept in import/. A part
+that was begun with `mesh new` is added to the file; an imported one is not. A new
 file is written under another name first, read back and compared, and only then takes its name.
+`open` takes the points of the vertex group `pin` as a locked selection. A mirror modifier is not
+read, so a file that holds one half comes in as that half. `save` writes the faces of the
+selections into a .blend as the color attribute `modelique_regions`; it is not read back.
 ========================================================================= BLOCK_HEADER_END */
 
 use std::fs::{self, File};
@@ -23,33 +27,48 @@ use crate::formats::blend::{self, Blend, Blender};
 use crate::formats::glb::Glb;
 use crate::formats::obj::{self, Obj};
 use crate::formats::{
-    self, Degree, Format, Kept, Names, Options, Reading, arrays, compare, degree, filled_model,
+    Degree, Format, Kept, Names, Options, Reading, arrays, compare, degree, filled_model,
     glb_write, ply,
 };
 use crate::mesh::Mesh;
 use crate::model::{Model, Source, Up};
-use crate::npz::{self, Data};
+use crate::paths::{SELECT, SOURCE};
+use crate::reference::Reference;
 use crate::run::{Context, Failure, Reply, work_folder};
+use crate::select::{self, Selection, Selections};
+use crate::stood::put_back;
+use crate::symmetry;
 use crate::workspace::{self, Workspace};
 
 // ------------------------------------------------------------
-/// Where the model that the folder was made from is kept.
+/// The vertex group whose points `open` locks.
 // ------------------------------------------------------------
-const REFERENCE_FILE: &str = "work/source/geometry.npz";
+const PIN: &str = "pin";
 
-const INTO: Opt = Opt {
+// ------------------------------------------------------------
+/// `--into`, as `open` takes it.
+// ------------------------------------------------------------
+pub const INTO: Opt = Opt {
     name: "--into",
     value: "<folder>",
     default: "",
     about: "the work folder; else one named after the file",
 };
-const SCALE: Opt = Opt {
+
+// ------------------------------------------------------------
+/// `--scale`, as `open` takes it.
+// ------------------------------------------------------------
+pub const SCALE: Opt = Opt {
     name: "--scale",
     value: "<n>",
     default: "1",
     about: "what one unit of the file is in metres",
 };
-const UP: Opt = Opt {
+
+// ------------------------------------------------------------
+/// `--up`, as `open` takes it.
+// ------------------------------------------------------------
+pub const UP: Opt = Opt {
     name: "--up",
     value: "y|z",
     default: "",
@@ -223,7 +242,12 @@ struct Incoming {
     copies: Vec<(String, Vec<u8>)>,
 }
 
-fn incoming(args: &Args, context: &Context, opening: bool) -> Result<Incoming, String> {
+fn incoming(
+    args: &Args,
+    context: &Context,
+    blender: &mut Option<Blender>,
+    opening: bool,
+) -> Result<Incoming, String> {
     let given = context.path(args.need("<file>")?)?;
     let path = absolute(&given).map_err(|e| format!("{}: {e}", given.display()))?;
     let format = Format::of(&path)?;
@@ -241,7 +265,7 @@ fn incoming(args: &Args, context: &Context, opening: bool) -> Result<Incoming, S
     };
     let (name, stem) = (text(path.file_name())?, text(path.file_stem())?);
     let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let (map, mut reading) = read(context, &mut None, format, &path, &stem, options(args)?)?;
+    let (map, mut reading) = read(context, blender, format, &path, &stem, options(args)?)?;
 
     let mut copies = vec![(name.clone(), bytes)];
     // The files that the file names and that the copy of it needs beside it.
@@ -279,8 +303,27 @@ fn incoming(args: &Args, context: &Context, opening: bool) -> Result<Incoming, S
 // region: open and import
 
 fn open(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
-    let found = incoming(args, context, true)?;
+    let opened = open_as(args, context, &mut None, 1, &mut |_| Ok(()))?;
+    Ok(opened.0)
+}
+
+// --------------------------------------------------------------------------------
+/// `open`, for a command that does more with the folder that it makes.
+///
+/// `blender` is the command's one Blender, `accept` may refuse the model
+/// before a folder is made for it, and `state` is the number that the
+/// folder has when the command ends. Returns the answer and the folder.
+// --------------------------------------------------------------------------------
+pub fn open_as(
+    args: &Args,
+    context: &mut Context,
+    blender: &mut Option<Blender>,
+    state: u64,
+    accept: &mut dyn FnMut(&Model) -> Result<(), String>,
+) -> Result<(Reply, PathBuf), Failure> {
+    let found = incoming(args, context, blender, true)?;
     let mut model = found.reading.model.clone();
+    let pins = pinned(&model);
     // Only the mesh comes into the folder; the rest stays in the file and is moved over when it is saved.
     for part in &mut model.parts {
         part.mesh = mesh_alone(&part.mesh);
@@ -292,7 +335,53 @@ fn open(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         scale: args.number("--scale")?,
         opened: true,
     }];
-    create(args, context, &found, &model)
+    accept(&model)?;
+    create(args, context, &found, &model, &pins, state)
+}
+
+// --------------------------------------------------------------------------------
+/// The points that the vertex group `pin` holds, as locked selections: one
+/// named pin, or one for each part where several have such points.
+// --------------------------------------------------------------------------------
+fn pinned(model: &Model) -> Selections {
+    let found: Vec<(&str, Vec<u32>)> = model
+        .parts
+        .iter()
+        .filter_map(|part| {
+            let weights = part.mesh.weights.as_ref()?;
+            let group = weights.groups.iter().position(|group| group == PIN)?;
+            let group = i32::try_from(group).ok()?;
+            let points: Vec<u32> = part
+                .mesh
+                .point_id
+                .iter()
+                .enumerate()
+                .filter(|&(at, _)| {
+                    weights.joints[at * weights.width..][..weights.width].contains(&group)
+                })
+                .map(|(_, &number)| number)
+                .collect();
+            (!points.is_empty()).then_some((part.name.as_str(), points))
+        })
+        .collect();
+
+    let several = found.len() > 1;
+    found
+        .into_iter()
+        .map(|(part, points)| {
+            let name = match several {
+                true => format!("{PIN}.{part}"),
+                false => PIN.to_string(),
+            };
+            let selection = Selection {
+                part: part.into(),
+                points,
+                locked: true,
+                ..Selection::default()
+            };
+            (name, selection)
+        })
+        .collect()
 }
 
 fn mesh_alone(mesh: &Mesh) -> Mesh {
@@ -326,7 +415,7 @@ fn import(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         )
         .into());
     }
-    let found = incoming(args, context, false)?;
+    let found = incoming(args, context, &mut None, false)?;
     let source = |file: String| Source {
         file,
         from: found.path.display().to_string(),
@@ -337,7 +426,8 @@ fn import(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
     let Some(folder) = existing else {
         let mut model = found.reading.model.clone();
         model.sources = vec![source(format!("import/{}", found.name))];
-        return create(args, context, &found, &model);
+        let made = create(args, context, &found, &model, &Selections::new(), 1)?;
+        return Ok(made.0);
     };
     let seen = args.state().map_err(|_| {
         format!(
@@ -389,6 +479,11 @@ fn import(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         }
     }
     edit.put_model(&model)?;
+    for &(_, id) in &added {
+        if let Some(part) = model.part(id) {
+            edit.put_opened(part)?;
+        }
+    }
     let done = edit.commit(&args.line(), &mut |line| context.notice(line))?;
 
     let ids: Vec<u32> = added.iter().map(|pair| pair.1).collect();
@@ -403,7 +498,9 @@ fn create(
     context: &mut Context,
     found: &Incoming,
     model: &Model,
-) -> Result<Reply, Failure> {
+    locks: &Selections,
+    state: u64,
+) -> Result<(Reply, PathBuf), Failure> {
     let root = match args.get("--into") {
         Some(given) => context.path(given)?,
         None => context.path(&found.stem)?,
@@ -413,39 +510,45 @@ fn create(
         .iter()
         .map(|(name, bytes)| (format!("import/{name}"), bytes.as_slice()))
         .collect();
-    let reference = reference(model)?;
+    let reference = Reference::of(model).bytes()?;
+    let selections = select::text(locks);
     let mut copies: Vec<(&str, &[u8])> = copies.iter().map(|(p, b)| (p.as_str(), *b)).collect();
-    copies.push((REFERENCE_FILE, &reference));
+    copies.push((SOURCE, &reference));
+    if !locks.is_empty() {
+        copies.push((SELECT, selections.as_bytes()));
+    }
     Folder::create(&root, model, &copies, &mut |line| context.notice(line))?;
 
     let mut reply = answer(model, &found.reading.notes, |_| true);
+    let locked: Vec<Value> = locks
+        .iter()
+        .map(|(name, selection)| {
+            let (part, points) = (&selection.part, selection.points.len());
+            reply.line(format!(
+                "selection {name}: {points} points of part {part} are locked, as the vertex group {PIN} holds them"
+            ));
+            json!({"name": name, "part": part, "points": points})
+        })
+        .collect();
+    reply.set("locked", locked);
+    let symmetric: Vec<Value> = model
+        .parts
+        .iter()
+        .filter_map(|part| {
+            let axis = symmetry::detect(part)?.name();
+            let name = &part.name;
+            reply.line(format!(
+                "part {name} looks symmetric in {axis}; symmetry is off unless you turn it on: modelique symmetry \
+                 {axis} {name} --state {state}"
+            ));
+            Some(json!({"part": name, "axis": axis}))
+        })
+        .collect();
+    reply.set("symmetric", symmetric);
     reply.line(format!("work folder {}", root.display()));
     reply.set("folder", root.display().to_string());
     reply.state(1);
-    Ok(reply)
-}
-
-// --------------------------------------------------------------------------------
-/// The model as it was brought in, for comparing with: the points of all
-/// parts where they are in the world (`co`), and their faces (`corners`,
-/// `ends`). No step changes it.
-// --------------------------------------------------------------------------------
-fn reference(model: &Model) -> Result<Vec<u8>, String> {
-    let (mut co, mut corners, mut ends) = (Vec::new(), Vec::new(), Vec::new());
-    for part in &model.parts {
-        let (points, before) = ((co.len() / 3) as u32, corners.len() as u32);
-        for &point in &part.mesh.co {
-            co.extend(formats::in_world(model, part, point));
-        }
-        corners.extend(part.mesh.corners.iter().map(|&point| points + point));
-        ends.extend(part.mesh.ends.iter().map(|&end| before + end));
-    }
-
-    npz::write(&[
-        ("co".into(), npz::Array::rows(3, Data::F64(co))),
-        ("corners".into(), npz::Array::flat(Data::U32(corners))),
-        ("ends".into(), npz::Array::flat(Data::U32(ends))),
-    ])
+    Ok((reply, root))
 }
 
 // ------------------------------------------------------------
@@ -480,7 +583,10 @@ fn answer(model: &Model, notes: &[String], new: impl Fn(u32) -> bool) -> Reply {
 
 fn save(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
     let folder = work_folder(args, context)?;
-    let (state, model) = folder.read(|view| Ok((view.state(), view.load_model()?)))?;
+    let (state, model, shaping, selections) = folder.read(|view| {
+        let rest = (view.shaping()?, view.selections()?);
+        Ok((view.state(), view.load_model()?, rest.0, rest.1))
+    })?;
     let model = model()?;
     let source = model.sources.iter().find(|source| source.opened).ok_or(
         "nothing in this folder was opened to be saved back; use export to write it as a new file",
@@ -520,17 +626,32 @@ fn save(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
     let mut blender = None;
     let (map, then) = read(context, &mut blender, format, &file, name, options)?;
     let (mut now, mut notes) = filled_model(&model, &then.model)?;
+    let back = put_back(&mut now, &shaping)?;
     // What was imported into the folder is not of this file: it is neither written nor looked for there.
+    let made = shaping.made();
+    let mut added = Vec::new();
     for part in &now.parts {
-        if then.model.part(part.id()).is_none() {
+        let (id, name) = (part.id(), &part.name);
+        if then.model.part(id).is_some() {
+            continue;
+        }
+
+        if !made.contains(&id) {
             notes.push(format!(
-                "part {} is not of the file that was opened and is not written; export writes all parts",
-                part.name
+                "part {name} is not of the file that was opened and is not written; export writes all parts"
             ));
+        } else if part.mesh.faces() == 0 {
+            notes.push(format!("part {name} has no faces yet and is not written"));
+        } else if !matches!(map, Map::Glb(_) | Map::Obj(_) | Map::Blend(_)) {
+            notes.push(format!(
+                "part {name} is not written, as this kind of file holds one part; export writes all parts"
+            ));
+        } else {
+            added.push(id);
         }
     }
     now.parts
-        .retain(|part| then.model.part(part.id()).is_some());
+        .retain(|part| then.model.part(part.id()).is_some() || added.contains(&part.id()));
 
     let parts: Vec<(String, Degree)> = then
         .model
@@ -546,6 +667,17 @@ fn save(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         Map::Obj(map) => map.libraries.clone(),
         _ => Vec::new(),
     };
+    // Only a .blend has a place for the selections.
+    if !selections.is_empty() && !matches!(map, Map::Blend(_)) {
+        notes.push(format!(
+            "the selections stay in the work folder: {} has no place for them",
+            out.extension().and_then(|e| e.to_str()).map_or_else(
+                || "this kind of file".to_string(),
+                |ending| format!("an .{ending}")
+            )
+        ));
+    }
+    let tints = select::tints(&now, &selections);
     let temporary = temporary(context, &out)?;
     let kept = match map {
         Map::Glb(map) => {
@@ -572,15 +704,17 @@ fn save(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
             let blender = Blender::of(&mut blender, context)?;
             // A copy is opened where the original changed; the paths in it led from beside the original.
             let home = Path::new(&source.from).parent().filter(|_| changed);
-            let more = map.save(
-                blender,
-                &file,
-                &temporary.file,
-                &then.model,
-                &now,
+            let request = blend::Save {
+                file: &file,
+                out: &temporary.file,
+                then: &then.model,
+                now: &now,
                 scale,
                 home,
-            )?;
+                turned: &back.moved,
+                tints: &tints,
+            };
+            let more = map.save(blender, &request)?;
             notes.extend(more);
             Kept {
                 uvs: usize::MAX,
@@ -623,6 +757,10 @@ fn save(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         };
         reply.line(format!("part {name}: {what}"));
     }
+    for part in now.parts.iter().filter(|part| added.contains(&part.id())) {
+        reply.line(format!("part {}: added as a new object", part.name));
+    }
+    notes.extend(back.notes);
     for note in &notes {
         reply.line(format!("note: {note}"));
     }
@@ -635,7 +773,8 @@ fn save(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
 
 fn export(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
     let folder = work_folder(args, context)?;
-    let (state, model) = folder.read(|view| Ok((view.state(), view.load_model()?)))?;
+    let (state, model, shaping) =
+        folder.read(|view| Ok((view.state(), view.load_model()?, view.shaping()?)))?;
     let model = model()?;
     let out = destination(args, context, &folder, &model)?;
     let format = Format::of(&out)?;
@@ -663,6 +802,10 @@ fn export(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         None => (model.clone(), Vec::new()),
     };
     full.sources.clear();
+    notes.extend(put_back(&mut full, &shaping)?.notes);
+    if full.parts.iter().all(|part| part.mesh.faces() == 0) {
+        return Err("there is nothing to export: no part has faces yet".into());
+    }
 
     let temporary = temporary(context, &out)?;
     let kept = match format {

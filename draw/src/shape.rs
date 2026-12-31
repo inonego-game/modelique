@@ -83,6 +83,11 @@ pub struct Shape {
     // ------------------------------------------------------------
     pub normals: Vec<Vec3>,
 
+    // ----------------------------------------------------------------------
+    /// The way each face looks as a whole, one for all its triangles.
+    // ----------------------------------------------------------------------
+    pub face_ways: Vec<Vec3>,
+
     // --------------------------------------------------------------------------------
     /// The place of each corner in the pictures, (0, 0) at the top left and
     /// v running down, as the folder holds it.
@@ -244,6 +249,8 @@ impl Shape {
         }
 
         self.add_normals(mesh, linear, first_face, first_corner, &face_normals);
+        self.face_ways
+            .extend(face_normals.iter().map(|n| n.as_vec3()));
         self.pieces.push(Piece {
             name: name.to_string(),
             points: first_point..self.points.len(),

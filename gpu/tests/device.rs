@@ -1,10 +1,10 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : device.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 The device on this computer: opening it, each API forced, a lost device, errors by piece of work,
-the memory limit, shader errors, textures and long work.
+the memory limit, shader errors, textures, long work and kernels with their batches.
 
 # Notes and constraints
 Needs a graphics card with every API of the system and fails without; see `skip`. They share the device of the process
@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use modelique_gpu::wgpu::{
     BufferUsages, TextureDescriptor, TextureDimension, TextureFormat, TextureUsages,
 };
-use modelique_gpu::{Api, DEFAULT_MEMORY_LIMIT, Error, Gpu, Purpose, Wanted, held, open};
+use modelique_gpu::{Api, DEFAULT_MEMORY_LIMIT, Error, Gpu, Purpose, Slot, Wanted, held, open};
 
 static TURN: Mutex<()> = Mutex::new(());
 
@@ -323,6 +323,7 @@ fn a_reused_texture_counts_for_who_reuses_it() {
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .expect("made"),
     );
@@ -352,6 +353,7 @@ fn a_reused_texture_counts_for_who_reuses_it() {
                 format: TextureFormat::Rgba8Unorm,
                 usage: TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .expect("made"),
     );
@@ -411,6 +413,7 @@ fn a_texture_comes_back_as_it_went() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsages::COPY_SRC | TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })?;
         gpu.write_texture(&texture, &bytes)?;
         gpu.read_texture(&texture)
@@ -451,6 +454,7 @@ fn a_refused_call_outside_run_fails_without_a_panic() {
             format: TextureFormat::Rgba8Unorm,
             usage: TextureUsages::COPY_DST,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .expect("a texture");
     let refused = gpu.write_texture(&texture, &[0; 8]);
@@ -548,4 +552,250 @@ fn dear_rows_still_come_in_whole_groups() {
     assert!(pieces.len() <= 4096 / 8, "{} pieces", pieces.len());
     assert!(pieces[..pieces.len() - 1].iter().all(|rows| rows % 8 == 0));
     assert_eq!(pieces.iter().sum::<usize>(), 4096);
+}
+
+// ----------------------------------------------------------------------
+/// How far apart the numbers of two steps lie in their buffer.
+// ----------------------------------------------------------------------
+const STEP: u64 = 256;
+
+const ENTRIES: [&str; 3] = ["gather", "size", "add"];
+
+// --------------------------------------------------------------------------------
+/// The layout a solver has: numbers of a step, nine buffers to read and
+/// seventeen to write.
+// --------------------------------------------------------------------------------
+fn slots() -> Vec<Slot> {
+    let mut slots = vec![Slot::Uniform { size: STEP }];
+    slots.extend([Slot::Read; 9]);
+    slots.extend([Slot::Write; 17]);
+    slots
+}
+
+// --------------------------------------------------------------------------------
+/// `gather` puts the sum of what is read into the first written buffer,
+/// `size` says how many groups go through it, and `add` adds the number
+/// of a step to it and marks all other written buffers.
+// --------------------------------------------------------------------------------
+fn kernel_source() -> String {
+    let mut source = String::from(
+        "struct Step { add: u32, count: u32 }\n@group(0) @binding(0) var<uniform> given: Step;\n",
+    );
+    for k in 1..27 {
+        let access = if k < 10 { "read" } else { "read_write" };
+        source += &format!("@group(0) @binding({k}) var<storage, {access}> b{k}: array<u32>;\n");
+    }
+    let sum: Vec<String> = (1..10).map(|k| format!("b{k}[i]")).collect();
+    let marks: String = (12..27).map(|k| format!("b{k}[0] = {k}u; ")).collect();
+    source += &format!(
+        "@compute @workgroup_size(64) fn gather(@builtin(global_invocation_id) id: vec3u) {{\n\
+         let i = id.x; if (i < given.count) {{ b10[i] = {}; }}\n}}\n\
+         @compute @workgroup_size(1) fn size() {{ b11[0] = (given.count + 63u) / 64u; b11[1] = 1u; b11[2] = 1u; }}\n\
+         @compute @workgroup_size(64) fn add(@builtin(global_invocation_id) id: vec3u) {{\n\
+         let i = id.x; if (i < given.count) {{ b10[i] += given.add; }}\n\
+         if (i == 0u) {{ {marks}}}\n}}\n",
+        sum.join(" + ")
+    );
+    source
+}
+
+// ----------------------------------------------------------------------
+/// Sums, sizes its own dispatch and adds three steps, in three
+/// submissions and one wait. Gives the sums and the marks.
+// ----------------------------------------------------------------------
+fn batched(gpu: &Gpu, count: u32) -> Result<(Vec<u32>, Vec<u32>), Error> {
+    let kernels = gpu.kernels("batched", &kernel_source(), &slots(), &ENTRIES)?;
+    gpu.run("batched", || {
+        let bytes = u64::from(count) * 4;
+        let given = gpu.buffer(
+            "given",
+            STEP * 3,
+            BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        )?;
+        let mut buffers = vec![];
+        for k in 1..10u32 {
+            let numbers: Vec<u32> = (0..count).map(|i| i * k).collect();
+            let read = gpu.upload(
+                "read",
+                bytemuck::cast_slice(&numbers),
+                BufferUsages::STORAGE,
+            )?;
+            buffers.push(read);
+        }
+        for _ in 10..27 {
+            let usage = BufferUsages::STORAGE | BufferUsages::COPY_SRC;
+            buffers.push(gpu.buffer("written", bytes, usage)?);
+        }
+        let indirect = gpu.buffer(
+            "indirect",
+            12,
+            BufferUsages::INDIRECT | BufferUsages::COPY_DST,
+        )?;
+        let back = gpu.buffer(
+            "back",
+            bytes + 17 * 4,
+            BufferUsages::MAP_READ | BufferUsages::COPY_DST,
+        )?;
+
+        let mut bound: Vec<&modelique_gpu::wgpu::Buffer> = vec![&given];
+        bound.extend(buffers.iter().map(|buffer| &**buffer));
+        let group = gpu.kernel_group(&kernels, &bound)?;
+        for step in 0..3 {
+            let numbers = [step as u32 + 1, count];
+            gpu.queue()
+                .write_buffer(&given, step * STEP, bytemuck::cast_slice(&numbers));
+        }
+
+        let mut batch = gpu.batch("batched");
+        batch.send(|encoder| {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_bind_group(0, &group, &[0]);
+            pass.set_pipeline(kernels.pipeline("gather"));
+            pass.dispatch_workgroups(count.div_ceil(64), 1, 1);
+            pass.set_pipeline(kernels.pipeline("size"));
+            pass.dispatch_workgroups(1, 1, 1);
+            drop(pass);
+            encoder.copy_buffer_to_buffer(&buffers[10], 0, &indirect, 0, 12);
+        })?;
+        batch.send(|encoder| {
+            let mut pass = encoder.begin_compute_pass(&Default::default());
+            pass.set_pipeline(kernels.pipeline("add"));
+            for step in 0..3 {
+                pass.set_bind_group(0, &group, &[step * STEP as u32]);
+                pass.dispatch_workgroups_indirect(&indirect, 0);
+            }
+        })?;
+        batch.send(|encoder| {
+            encoder.copy_buffer_to_buffer(&buffers[9], 0, &back, 0, bytes);
+            for (nth, written) in (1..).zip(&buffers[10..26]) {
+                encoder.copy_buffer_to_buffer(written, 0, &back, bytes + nth * 4, 4);
+            }
+        })?;
+
+        let numbers: Vec<u32> = bytemuck::pod_collect_to_vec(&batch.read(&back)?);
+        // A buffer that is kept is read again.
+        let mut again = gpu.batch("again");
+        again.send(|encoder| encoder.copy_buffer_to_buffer(&buffers[9], 4, &back, 0, 4))?;
+        let first: Vec<u32> = bytemuck::pod_collect_to_vec(&again.read(&back)?);
+        assert_eq!(first[0], numbers[1]);
+
+        let (sums, marks) = numbers.split_at(count as usize);
+        Ok((sums.to_vec(), marks[1..].to_vec()))
+    })
+}
+
+#[test]
+fn kernels_with_their_own_layout_go_in_one_batch() {
+    let _turn = turn();
+    for &api in skip::APIS {
+        let Some(gpu) = card(Wanted {
+            api: Some(api),
+            ..Default::default()
+        }) else {
+            continue;
+        };
+        let command = gpu.for_command(0);
+        let (sums, marks) = batched(&command, 100_000).expect("work");
+        let expected: Vec<u32> = (0..100_000).map(|i| i * 45 + 6).collect();
+        assert!(sums == expected, "{api}: the sums are wrong");
+        assert_eq!(marks, (11..27).map(marked).collect::<Vec<u32>>());
+        assert_eq!(command.memory().used, 0);
+        eprintln!("{api}: 27 bindings, indirect dispatch and a batch of three");
+    }
+}
+
+// --------------------------------------------------------------------------------
+/// What the first number of a written buffer is after `batched`: `b11`
+/// holds the groups of the last dispatch.
+// --------------------------------------------------------------------------------
+fn marked(binding: u32) -> u32 {
+    match binding {
+        11 => 100_000u32.div_ceil(64),
+        _ => binding,
+    }
+}
+
+#[test]
+fn kernels_are_made_once_for_a_device() {
+    let _turn = turn();
+    let Some(gpu) = card(Wanted::default()) else {
+        return;
+    };
+    let (source, slots) = (kernel_source(), slots());
+    let first = gpu
+        .for_command(0)
+        .kernels("kept", &source, &slots, &ENTRIES)
+        .expect("made");
+    let second = gpu
+        .for_command(0)
+        .kernels("kept", &source, &slots, &ENTRIES)
+        .expect("kept");
+    assert!(Arc::ptr_eq(&first, &second));
+
+    gpu.lose();
+    let next = card(Wanted::default()).expect("opens again");
+    let third = next
+        .kernels("kept", &source, &slots, &ENTRIES)
+        .expect("made again");
+    assert!(!Arc::ptr_eq(&first, &third));
+}
+
+#[test]
+fn kernels_and_batches_tell_what_went_wrong() {
+    let _turn = turn();
+    let Some(gpu) = card(Wanted::default()) else {
+        return;
+    };
+
+    // Past the limit of the command, which the caller can answer by computing without the card.
+    let small = gpu.for_command(1 << 16);
+    let over = batched(&small, 100_000).map(|_| ());
+    assert!(matches!(over, Err(Error::Memory { .. })), "{over:?}");
+    assert_eq!(small.memory().used, 0);
+
+    let source = kernel_source();
+    let missing = gpu
+        .kernels("missing", &source, &slots(), &["absent"])
+        .map(|_| ());
+    assert!(matches!(missing, Err(Error::Work { .. })), "{missing:?}");
+    let narrow = gpu
+        .kernels("narrow", &source, &slots()[..5], &["add"])
+        .map(|_| ());
+    assert!(matches!(narrow, Err(Error::Work { .. })), "{narrow:?}");
+
+    let kernels = gpu
+        .kernels("batched", &source, &slots(), &ENTRIES)
+        .expect("made");
+    let group = gpu.kernel_group(&kernels, &[]).map(|_| ());
+    assert!(matches!(group, Err(Error::Work { .. })), "{group:?}");
+
+    // A dispatch without its bind group is refused when the commands are sent.
+    let mut batch = gpu.batch("unbound");
+    let refused = batch.send(|encoder| {
+        let mut pass = encoder.begin_compute_pass(&Default::default());
+        pass.set_pipeline(kernels.pipeline("add"));
+        pass.dispatch_workgroups(1, 1, 1);
+    });
+    assert!(
+        matches!(&refused, Err(Error::Work { name, .. }) if name == "unbound"),
+        "{refused:?}"
+    );
+    batch.wait().expect("nothing under way");
+
+    // A buffer that cannot be mapped fails the read, and the device goes on.
+    let unmapped = gpu
+        .buffer("unmapped", 16, BufferUsages::COPY_DST)
+        .expect("made");
+    let unread = gpu.batch("unmapped").read(&unmapped).map(|_| ());
+    assert!(matches!(unread, Err(Error::Work { .. })), "{unread:?}");
+
+    // A lost device ends the batch with what the caller can tell from other errors.
+    let mut batch = gpu.batch("lost");
+    batch.send(|_| {}).expect("sent");
+    gpu.lose();
+    let lost = batch.wait();
+    assert!(matches!(lost, Err(Error::Lost(_))), "{lost:?}");
+
+    let next = card(Wanted::default()).expect("opens again");
+    assert_eq!(batched(&next, 100).expect("work after").0[1], 51);
 }

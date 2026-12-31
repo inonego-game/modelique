@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : raster.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 Draws the surfaces of a shape on the graphics card: the shadows of one sun, the faces that hide
@@ -48,9 +48,9 @@ const NEAR: TextureFormat = TextureFormat::R32Float;
 const SAMPLES: u32 = 4;
 
 // ----------------------------------------------------------------------
-/// Numbers of one vertex: place, normal, uv, tangent, tint.
+/// Numbers of one vertex: place, normal, uv, tangent, tint, way of its face.
 // ----------------------------------------------------------------------
-const VERTEX: usize = 16;
+const VERTEX: usize = 19;
 
 // ------------------------------------------------------------
 /// What the map of nearness holds where there is nothing.
@@ -358,6 +358,7 @@ impl Stage {
                 data.extend_from_slice(&shape.uvs[corner]);
                 data.extend_from_slice(&shape.tangents[corner]);
                 data.extend_from_slice(&[tint[0], tint[1], tint[2], 1.0]);
+                data.extend_from_slice(&shape.face_ways[face].to_array());
             }
         }
 
@@ -808,6 +809,7 @@ fn target(
         format,
         usage: usage | TextureUsages::RENDER_ATTACHMENT,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     }
 }
 
@@ -835,6 +837,7 @@ pub fn upload(gpu: &Gpu, picture: &Texels) -> Result<Texture, Error> {
         },
         usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     })?;
 
     for (level, pixels) in picture.levels.iter().enumerate() {
@@ -927,7 +930,8 @@ fn pipelines(
     material: &wgpu::BindGroupLayout,
 ) -> Pipelines {
     let attributes = wgpu::vertex_attr_array![
-        0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4
+        0 => Float32x3, 1 => Float32x3, 2 => Float32x2, 3 => Float32x4, 4 => Float32x4,
+        5 => Float32x3
     ];
     let vertices = wgpu::VertexBufferLayout {
         array_stride: (VERTEX * 4) as u64,

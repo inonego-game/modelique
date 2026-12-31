@@ -19,7 +19,7 @@ use modelique_core::commands::SHARED;
 use modelique_core::folder::Folder;
 use modelique_core::formats::glb::Glb;
 use modelique_core::formats::glb_write;
-use modelique_core::formats::{Options, in_world, obj, ply, triangles};
+use modelique_core::formats::{Options, in_world, measured_triangles, obj, ply, triangles};
 use modelique_core::mesh::{Attribute, Domain, Mesh, Mix, Values};
 use modelique_core::model::{Model, Up};
 use modelique_core::run::{Context, run};
@@ -646,6 +646,22 @@ fn what_hangs_under_a_skinned_mesh_stands_where_the_nodes_put_it() {
 }
 
 #[test]
+fn a_model_that_is_only_looked_at_is_read_in_its_pose() {
+    let (description, data) = sample();
+    let bytes = glb(&description, &data);
+    // Every point follows two bones by half each, and the second bone stands 1 higher than it was bound.
+    let model = Glb::read_posed(&bytes, OPTIONS, None).unwrap().model;
+    let [one, two] = [&model.parts[0], &model.parts[1]];
+    assert_eq!(in_world(&model, one, one.mesh.co[0]), [0.0, 0.0, 0.5]);
+    assert_eq!(in_world(&model, two, two.mesh.co[0]), [2.0, 0.0, 0.0]);
+
+    // A model that is worked on keeps the points as they were bound.
+    let model = Glb::read(&bytes, OPTIONS, None).unwrap().1.model;
+    let one = &model.parts[0];
+    assert_eq!(in_world(&model, one, one.mesh.co[0]), [0.0, 0.0, 0.0]);
+}
+
+#[test]
 fn a_matrix_that_turns_and_flattens_keeps_its_points() {
     let (mut description, data) = sample();
     // A turn of 45 degrees about Z after the width or the height is taken away.
@@ -689,6 +705,63 @@ fn a_face_far_from_the_origin_is_cut_inside_its_outline() {
         })
         .sum();
     assert!((covered - 0.000256).abs() < 1e-8, "{covered}");
+}
+
+#[test]
+fn a_dented_face_is_measured_as_it_is_shown() {
+    // An arrow head, dented at its last corner: the shorter diagonal runs outside of it.
+    let co = [
+        [-0.8, 0.0, 0.0],
+        [0.0, 3.0, 0.0],
+        [0.8, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+    ];
+    let shown = triangles(&co, &[0, 1, 2, 3]);
+    assert_eq!(shown, [[0, 1, 3], [1, 2, 3]]);
+    assert_eq!(measured_triangles(&co, &[0, 1, 2, 3]), shown);
+
+    // The same with a corner more, so that it cannot be cut from its first corner to all others.
+    let co = [
+        [-0.8, 0.0, 0.0],
+        [0.0, 3.0, 0.0],
+        [0.8, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [-0.3, 0.5, 0.0],
+    ];
+    let shown = triangles(&co, &[0, 1, 2, 3, 4]);
+    assert_eq!(measured_triangles(&co, &[0, 1, 2, 3, 4]), shown);
+}
+
+#[test]
+fn a_bent_quad_is_measured_along_its_shorter_diagonal() {
+    // Bent over its shorter diagonal by more than a right angle, so it is shown cut the other way, but not dented.
+    let co = [
+        [0.0, 0.0, 0.0],
+        [1.5, -0.5, 0.0],
+        [2.0, 0.0, 0.0],
+        [0.0, -0.25, 1.5],
+    ];
+    assert_eq!(triangles(&co, &[0, 1, 2, 3]), [[0, 1, 3], [1, 2, 3]]);
+    assert_eq!(
+        measured_triangles(&co, &[0, 1, 2, 3]),
+        [[0, 1, 2], [0, 2, 3]]
+    );
+}
+
+#[test]
+fn a_quad_that_folds_either_way_is_measured_along_its_shorter_diagonal() {
+    // A steep saddle: either diagonal gives triangles that face away from each other.
+    let co = [
+        [0.5, 0.0, 0.0],
+        [0.0, 1.0, 3.0],
+        [-0.5, 0.0, 0.0],
+        [0.0, -1.0, 3.0],
+    ];
+    assert_eq!(triangles(&co, &[0, 1, 2, 3]), [[0, 1, 3], [1, 2, 3]]);
+    assert_eq!(
+        measured_triangles(&co, &[0, 1, 2, 3]),
+        [[0, 1, 2], [0, 2, 3]]
+    );
 }
 
 #[test]

@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : traced.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 Draws the surfaces of a shape by following rays: the materials, the sun and the sky of the
@@ -631,7 +631,14 @@ fn scene(
     });
     // Where it is: the places are in the structure already.
     let still = [1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0];
-    tlas[0] = Some(wgpu::TlasInstance::new(&blas, still, 0, 0xff));
+    tlas[0] = Some(wgpu::TlasInstance::new(
+        &blas,
+        still,
+        0,
+        0xff,
+        0,
+        wgpu::AccelerationStructureInstanceFlags::empty(),
+    ));
 
     let entry = wgpu::BlasBuildEntry {
         blas: &blas,

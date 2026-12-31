@@ -1,0 +1,13 @@
+[package]
+name = "modelique-mesh-solve"
+description = "The solvers that the parts of the mesh section share."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelique-core.workspace = true
+modelique-mesh.workspace = true
+modelique-gpu.workspace = true
+bytemuck.workspace = true

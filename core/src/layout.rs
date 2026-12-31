@@ -23,7 +23,7 @@ use serde_json::{Value, json};
 use crate::carry::{Origin, Shares};
 use crate::journal::Marks;
 use crate::mesh::{Attribute, Domain, Mesh, Mix, Shape, Uv, Values, Weights};
-use crate::model::{Model, Part, Place, Source, Up};
+use crate::model::{Model, Part, Place, Source, Trail, Up};
 use crate::npz::{self, Array, Data};
 use crate::paths::{SCENE, holdable};
 
@@ -324,6 +324,7 @@ fn read_part(entry: &Value, id: u32, geometry: &Arrays) -> Option<Result<Part, S
             origin: None,
             next_point,
             next_face,
+            trail: Trail::default(),
         }),
     )
 }

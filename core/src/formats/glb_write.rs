@@ -126,6 +126,15 @@ pub fn save(
         }
     }
 
+    for part in now
+        .parts
+        .iter()
+        .filter(|part| then.part(part.id()).is_none())
+    {
+        out.add_node(part, scale)?;
+        changed = true;
+    }
+
     if changed {
         out.note_left_behind(original);
     }
@@ -176,64 +185,27 @@ pub fn export(model: &Model) -> Result<(Vec<u8>, Vec<String>), String> {
     let mut materials: Vec<&str> = Vec::new();
     let mut skins: Vec<(usize, &[String])> = Vec::new();
     for (at, part) in model.parts.iter().enumerate() {
-        let [x, y, z] = y_up([
-            part.place.rotation[0],
-            part.place.rotation[1],
-            part.place.rotation[2],
-        ]);
-        let mut node = json!({
-            "name": part.name,
-            "translation": y_up(part.place.translation),
-            "rotation": [x, y, z, part.place.rotation[3]],
-            "scale": [part.place.scale[0], part.place.scale[2], part.place.scale[1]],
-        });
-
-        if part.mesh.faces() > 0 {
-            let slots: Vec<Option<usize>> = part
-                .materials
-                .iter()
-                .map(|name| {
-                    Some(match materials.iter().position(|known| known == name) {
-                        Some(at) => at,
-                        None => {
-                            materials.push(name);
-                            materials.len() - 1
-                        }
-                    })
+        let slots: Vec<Option<usize>> = part
+            .materials
+            .iter()
+            .map(|name| {
+                Some(match materials.iter().position(|known| known == name) {
+                    Some(at) => at,
+                    None => {
+                        materials.push(name);
+                        materials.len() - 1
+                    }
                 })
-                .collect();
-            let joints = part
-                .mesh
-                .weights
-                .as_ref()
-                .map(|weights| weights.groups.as_slice());
-            if let Some(groups) = joints
-                && !groups.is_empty()
-            {
-                node["skin"] = json!(skins.len());
-                // The node of a part has the number of the part.
-                skins.push((at, groups));
-                out.notes
-                    .insert("bones are written without their places, all at the origin".into());
-            }
-
-            let form = Form {
-                slots: &slots,
-                templates: &[],
-                joints,
-                numbered: true,
-                scale: 1.0,
-                shear: None,
-            };
-            let mut mesh = json!({"name": part.name});
-            mesh["primitives"] = json!(out.primitives(&part.mesh, &form)?);
-            if !part.mesh.shapes.is_empty() {
-                let names: Vec<&str> = part.mesh.shapes.iter().map(|s| s.name.as_str()).collect();
-                mesh["extras"] = json!({"targetNames": names});
-                let values: Vec<f32> = part.mesh.shapes.iter().map(|s| s.value).collect();
-                mesh["weights"] = json!(values);
-            }
-            node["mesh"] = json!(push(&mut out.json, "meshes", mesh));
+            })
+            .collect();
+        let mut node = out.node(part, &slots, 1.0)?;
+        let joints = part.mesh.weights.as_ref().map(|weights| &weights.groups);
+        if let Some(groups) = joints.filter(|groups| !groups.is_empty() && part.mesh.faces() > 0) {
+            node["skin"] = json!(skins.len());
+            // The node of a part has the number of the part.
+            skins.push((at, groups.as_slice()));
+            out.notes
+                .insert("bones are written without their places, all at the origin".into());
         }
         push(&mut out.json, "nodes", node);
     }
@@ -833,6 +805,91 @@ impl Writer {
     }
 
     // endregion: meshes made anew
+
+    // region: nodes made
+
+    // ----------------------------------------------------------------------
+    /// The node of a part, its mesh written when it has faces. `slots` are
+    /// the materials of the file that its slots stand for.
+    // ----------------------------------------------------------------------
+    fn node(&mut self, part: &Part, slots: &[Option<usize>], scale: f64) -> Result<Value, String> {
+        let [x, y, z] = y_up([
+            part.place.rotation[0],
+            part.place.rotation[1],
+            part.place.rotation[2],
+        ]);
+        let mut node = json!({
+            "name": part.name,
+            "translation": y_up(part.place.translation).map(|x| x / scale),
+            "rotation": [x, y, z, part.place.rotation[3]],
+            "scale": [part.place.scale[0], part.place.scale[2], part.place.scale[1]],
+        });
+
+        if part.mesh.faces() == 0 {
+            return Ok(node);
+        }
+
+        let form = Form {
+            slots,
+            templates: &[],
+            joints: part
+                .mesh
+                .weights
+                .as_ref()
+                .map(|weights| weights.groups.as_slice()),
+            numbered: true,
+            scale,
+            shear: None,
+        };
+        let mut mesh = json!({"name": part.name});
+        mesh["primitives"] = json!(self.primitives(&part.mesh, &form)?);
+        if !part.mesh.shapes.is_empty() {
+            let names: Vec<&str> = part.mesh.shapes.iter().map(|s| s.name.as_str()).collect();
+            mesh["extras"] = json!({"targetNames": names});
+            let values: Vec<f32> = part.mesh.shapes.iter().map(|s| s.value).collect();
+            mesh["weights"] = json!(values);
+        }
+        node["mesh"] = json!(push(&mut self.json, "meshes", mesh));
+        Ok(node)
+    }
+
+    // --------------------------------------------------------------------------------
+    /// Add a part that was made in the folder to the scene of a file that was
+    /// read. A material that the file has is taken by its name.
+    // --------------------------------------------------------------------------------
+    fn add_node(&mut self, part: &Part, scale: f64) -> Result<(), String> {
+        let slots: Vec<Option<usize>> = part
+            .materials
+            .iter()
+            .map(|name| {
+                let found = list(&self.json, "materials")
+                    .iter()
+                    .position(|material| material["name"] == name.as_str());
+                Some(found.unwrap_or_else(|| {
+                    self.notes
+                        .insert("materials carry their names only, not their looks".into());
+                    push(&mut self.json, "materials", json!({"name": name}))
+                }))
+            })
+            .collect();
+        let node = self.node(part, &slots, scale)?;
+        let node = push(&mut self.json, "nodes", node);
+        let scene = self.json["scene"].as_u64().unwrap_or(0) as usize;
+        if self.json["scenes"][scene].is_null() {
+            push(&mut self.json, "scenes", json!({"nodes": []}));
+        }
+        let roots = &mut self.json["scenes"][scene]["nodes"];
+        if roots.is_null() {
+            *roots = json!([]);
+        }
+        roots
+            .as_array_mut()
+            .ok_or("the scene of the file has no list of nodes")?
+            .push(json!(node));
+        Ok(())
+    }
+
+    // endregion: nodes made
 
     // region: the container
 

@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : lib.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 Draws a model, its numbers and marks, and offers the `render` command.
@@ -12,11 +12,6 @@ Knows no window and no input. Everything on the graphics card goes through model
 //! Draws a model, its numbers and marks.
 
 // ======================================================================
-/// Views of the model along straight lines, and their pixels.
-// ======================================================================
-pub mod camera;
-
-// ======================================================================
 /// The `render` command: reads the work folder and writes a picture.
 // ======================================================================
 pub mod command;
@@ -25,11 +20,6 @@ pub mod command;
 /// What stays on the card from one picture to the next.
 // ============================================================
 mod kept;
-
-// ================================================================================
-/// Marks, named selections and the reference model in the work folder.
-// ================================================================================
-pub mod found;
 
 // ============================================================
 /// Materials read from material.toml, and their pictures.
@@ -63,6 +53,7 @@ pub mod traced;
 
 pub use command::RENDER;
 pub use kept::release;
+pub use modelique_core::camera;
 
 #[cfg(test)]
 use modelique_gpu::Api;

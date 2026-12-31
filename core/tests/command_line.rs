@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : command_line.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 Command lines from end to end, through a section of the tests' own, also several at once.
@@ -430,4 +430,19 @@ fn the_settings_of_a_person_are_found_through_the_environment() {
     fs::write(home.join(folder).join("config.toml"), "langauge = 1\n").unwrap();
     let error = load(set(name, &home)).unwrap_err();
     assert!(error.contains("did you mean language?"), "{error}");
+}
+
+#[test]
+fn a_text_file_is_read_without_its_byte_order_mark() {
+    let root = scratch("command_text_mark");
+    fs::write(root.join("rules.txt"), "\u{feff}unit a b\n").unwrap();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let context = Context::new(root, BTreeMap::new(), &mut out, &mut err);
+    assert_eq!(context.text("rules.txt").unwrap(), "unit a b\n");
+    assert!(
+        context
+            .text("none.txt")
+            .unwrap_err()
+            .starts_with("none.txt: ")
+    );
 }

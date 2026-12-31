@@ -9,7 +9,9 @@ publish.workspace = true
 [dependencies]
 blake3.workspace = true
 crc32fast.workspace = true
+glam.workspace = true
 gltf.workspace = true
+indexmap.workspace = true
 png.workspace = true
 serde_json.workspace = true
 toml.workspace = true

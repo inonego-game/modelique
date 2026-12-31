@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : cut.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 A small change of faces, for trying how values follow a change: cutting an edge puts a new point on it.
@@ -16,6 +16,7 @@ use crate::carry::Change;
 use crate::command::{Args, Command, Opt, Section, Touches};
 use crate::mesh::Mesh;
 use crate::run::{Context, Failure, Reply, work_folder};
+use crate::select;
 
 // ------------------------------------------------------------
 /// The commands that change a mesh by hand.
@@ -113,27 +114,39 @@ fn cut(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
             .map(|at| at as u32)
             .ok_or_else(|| format!("part {name} has no point {number}"))
     };
-    let change = cut_edge(&part.mesh, [place(a)?, place(b)?], at)?;
+    let ends = [place(a)?, place(b)?];
+    // A lock holds the twin of its edge too, which the check of a step does not see.
+    let selections = edit.selections()?;
+    let held = select::held(&model, &selections, &edit.symmetry()?);
+    let locked = select::locked(part, &selections);
+    let held_at = |at: u32| held.contains(&(id, part.mesh.point_id[at as usize]));
+    if ends.into_iter().all(held_at) && !ends.into_iter().all(|at| locked[at as usize]) {
+        return Err(format!(
+            "nothing was changed: the edge {a}-{b} is the twin of locked points; unlock the selection first"
+        )
+        .into());
+    }
+    let change = cut_edge(&part.mesh, ends, at)?;
     let lost = model.reshape(id, &change)?;
     let new = model
         .part(id)
         .and_then(|part| part.mesh.point_id.last().copied())
         .ok_or("the part is gone")?;
-    edit.put_model(&model)?;
+    let dropped = edit.put_model(&model)?;
     let done = edit.commit(&args.line(), &mut |line| context.notice(line))?;
 
     let mut reply = Reply::new();
     reply.line(format!("cut the edge {a}-{b} of {name}: new point {new}"));
-    for lost in &lost {
-        reply.line(format!("note: {lost}"));
+    let notes: Vec<String> = lost
+        .iter()
+        .map(ToString::to_string)
+        .chain(dropped)
+        .collect();
+    for note in &notes {
+        reply.line(format!("note: {note}"));
     }
     reply.set("point", new);
-    reply.set(
-        "notes",
-        lost.iter()
-            .map(|l| json!(l.to_string()))
-            .collect::<Vec<_>>(),
-    );
+    reply.set("notes", json!(notes));
     reply.state(done.state);
     Ok(reply)
 }

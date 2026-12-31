@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : folder.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 The work folder: who may read or change it when, and the only way to write into it. A command that
@@ -14,6 +14,7 @@ A writer that readers keep out for long takes work/gate.lock, which readers pass
 work/swap.lock, so that it goes before those that come after it.
 All are locks of the system, which are freed however a program ends.
 work/creating is there while a new folder is filled: what a stopped one left may be done over.
+Where a step is written, the locks of the selections are held; `undo` is not held by them.
 Nothing is read or written through a link, and no step holds a file that is there in other capitals.
 ========================================================================= BLOCK_HEADER_END */
 
@@ -29,10 +30,12 @@ use crate::journal::{self, Journal, Kept, Marks, Record, Step};
 use crate::layout::{self, MESHES};
 use crate::model::Model;
 use crate::paths::{
-    CREATING, EDIT_LOCK, GATE_LOCK, SCENE, SETTINGS, SWAP_LOCK, VIEWS, holdable, is_plain,
+    CREATING, EDIT_LOCK, GATE_LOCK, MARKS, SCENE, SELECT, SETTINGS, SOURCE, SWAP_LOCK, VIEWS,
+    holdable, is_plain,
 };
 use crate::settings::{PROJECT_TEMPLATE, Project};
 use crate::store::Store;
+use crate::{follow, opened, select};
 
 // ------------------------------------------------------------
 /// How long a writer lets readers that come go before it.
@@ -44,11 +47,6 @@ const PATIENCE: Duration = Duration::from_millis(500);
 /// program left.
 // --------------------------------------------------------------------------------
 const SWEPT_EVERY: u64 = 64;
-
-// --------------------------------------------------------------------------------
-/// Where the model that the folder was made from is kept for comparing.
-// --------------------------------------------------------------------------------
-pub(crate) const REFERENCE: &str = "work/source/";
 
 // ============================================================
 /// Said to the caller while a command waits.
@@ -154,8 +152,9 @@ impl Folder {
 
     // ----------------------------------------------------------------------
     /// Make a work folder that holds a model, at state 1. `imported` are
-    /// further files for its `import` folder by their paths. This is not
-    /// a step: there is nothing to take back to.
+    /// further files by their paths: those of its `import` folder, the
+    /// reference and the selections. Each part is also kept as it came in.
+    /// This is not a step: there is nothing to take back to.
     // ----------------------------------------------------------------------
     pub fn create(
         root: &Path,
@@ -165,10 +164,15 @@ impl Folder {
     ) -> Result<Folder, String> {
         model.check()?;
         let mut files = layout::files(model)?;
+        for part in &model.parts {
+            files.insert(opened::path(part.id()), opened::record(part)?);
+        }
         for &(path, bytes) in imported {
-            let inside = path.starts_with("import/") || path.starts_with(REFERENCE);
+            let inside = path.starts_with("import/") || path == SOURCE || path == SELECT;
             if !inside || holdable(path).is_err() {
-                return Err(format!("{path} is not a path under import/ or {REFERENCE}"));
+                return Err(format!(
+                    "{path} is not a path under import/, {SOURCE} or {SELECT}"
+                ));
             }
             if files
                 .keys()
@@ -243,13 +247,15 @@ impl Folder {
     }
 
     // --------------------------------------------------------------------------------
-    /// Write a file that belongs to no state: a picture under `work/views`.
+    /// Write a file that belongs to no state: a picture under `work/views`
+    /// or marks under `work/marks`.
     /// The folder need not be held, no number changes, and `undo` leaves it.
     // --------------------------------------------------------------------------------
     pub fn put_aside(&self, path: &str, bytes: &[u8]) -> Result<(), String> {
         let lower = path.to_lowercase();
-        if !(path.starts_with(VIEWS) && is_plain(path) && !lower.ends_with(".new")) {
-            return Err(format!("{path} is not a file under {VIEWS}"));
+        let aside = path.starts_with(VIEWS) || path.starts_with(MARKS);
+        if !(aside && is_plain(path) && !lower.ends_with(".new")) {
+            return Err(format!("{path} is not a file under {VIEWS} or {MARKS}"));
         }
         if disk::spelled(&self.root, path)? == Spelled::Alias {
             return Err(format!("{path} is another name for a file that is there"));
@@ -588,12 +594,16 @@ impl Edit {
 
     // region: writing
 
-    // ------------------------------------------------------------
-    /// Put a model in the place of the one in the folder.
-    // ------------------------------------------------------------
-    pub fn put_model(&mut self, model: &Model) -> Result<(), String> {
+    // --------------------------------------------------------------------------------
+    /// Put a model in the place of the one in the folder. Selections, twins
+    /// and reference shapes go along with the parts whose faces changed;
+    /// returns what was lost of them.
+    // --------------------------------------------------------------------------------
+    pub fn put_model(&mut self, model: &Model) -> Result<Vec<String>, String> {
         model.check()?;
         let files = layout::files(model)?;
+        // Before the files change, as it looks at the model that is there.
+        let lost = follow::along(self, model)?;
         // What the model no longer has goes with it.
         for path in self.list(MESHES)? {
             let ours = ["/geometry.npz", "/shapes.npz", "/origin.npz"]
@@ -606,7 +616,7 @@ impl Edit {
         for (path, bytes) in files {
             self.changes.insert(path, Some(bytes));
         }
-        Ok(())
+        Ok(lost)
     }
 
     // ----------------------------------------------------------------------
@@ -666,6 +676,7 @@ impl Edit {
             let scene = layout::raised(scene, &mut self.journal.marks)?;
             self.changes.insert(SCENE.into(), Some(scene));
         }
+        self.keeps_locks()?;
         let changes = self.changed()?;
         if changes.is_empty() {
             return Ok(Done {
@@ -686,6 +697,29 @@ impl Edit {
             state,
             changed: true,
         })
+    }
+
+    // --------------------------------------------------------------------------------
+    /// Refuses a step that changes what a lock of the folder holds. The locks
+    /// are those that were there before the step.
+    // --------------------------------------------------------------------------------
+    fn keeps_locks(&self) -> Result<(), String> {
+        let meshes = format!("{MESHES}/");
+        let of_model = |path: &String| path == SCENE || path.starts_with(&meshes);
+        if !self.changes.keys().any(of_model) {
+            return Ok(());
+        }
+
+        let there = |path: &str| disk::read(&disk::below(&self.folder.root, path)?);
+        let Some(text) = there(SELECT)? else {
+            return Ok(());
+        };
+        let selections = select::parse(&text)?;
+        if !selections.values().any(|selection| selection.locked) {
+            return Ok(());
+        }
+
+        select::keeps_locks(&layout::read(there)?, &self.model()?, &selections)
     }
 
     // --------------------------------------------------------------------------------
@@ -967,7 +1001,7 @@ fn unclaimed(root: &Path, files: &BTreeMap<String, Vec<u8>>) -> Result<(), Strin
 
     let brought = files
         .iter()
-        .filter(|(path, _)| path.starts_with("import/") || path.starts_with(REFERENCE));
+        .filter(|(path, _)| path.starts_with("import/") || path.as_str() == SOURCE);
     for (path, bytes) in brought {
         let there = root.join(path);
         if there.exists() && fs::read(&there).ok().as_ref() != Some(bytes) {

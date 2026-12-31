@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : gpu.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 The open device: errors caught by piece of work, submitting with a wait limit, long work in pieces
@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 use wgpu::{ErrorFilter, Features, PollError, PollType};
 
 use crate::error::Error;
+use crate::kernels::{Kernels, Key};
 use crate::memory::Account;
 use crate::open::{Api, Info, Wanted};
 use crate::stopwatch::Stopwatch;
@@ -86,6 +87,7 @@ pub struct Gpu {
     answered: Arc<AtomicU64>,
     pub(crate) account: Arc<Account>,
     pub(crate) pipelines: Arc<Mutex<HashMap<(String, String), wgpu::ComputePipeline>>>,
+    pub(crate) kernels: Arc<Mutex<HashMap<Key, Arc<Kernels>>>>,
 }
 
 impl Gpu {
@@ -168,6 +170,7 @@ impl Gpu {
             answered: Default::default(),
             account: Default::default(),
             pipelines: Default::default(),
+            kernels: Default::default(),
         })
     }
 
@@ -190,6 +193,7 @@ impl Gpu {
             answered: self.answered.clone(),
             account: Arc::new(Account::of_command(&self.account, limit)),
             pipelines: self.pipelines.clone(),
+            kernels: self.kernels.clone(),
         }
     }
 
@@ -354,8 +358,38 @@ impl Gpu {
     /// is given up when it finishes nothing at all for [`WAIT`].
     // --------------------------------------------------------------------------------
     pub fn submit(&self, commands: wgpu::CommandBuffer) -> Result<(), Error> {
-        let index = self.queue.submit([commands]);
+        let index = self.send([commands])?;
         self.finished(index)
+    }
+
+    // ----------------------------------------------------------------------
+    /// Submits without waiting. A refused submission has no index.
+    // ----------------------------------------------------------------------
+    pub(crate) fn send<I: IntoIterator<Item = wgpu::CommandBuffer>>(
+        &self,
+        commands: I,
+    ) -> Result<wgpu::SubmissionIndex, Error> {
+        match self.queue.submit(commands) {
+            Some(index) => Ok(index),
+            None => {
+                self.alive()?;
+                self.strayed()?;
+                Err(Error::Work {
+                    name: "submit".to_string(),
+                    message: "the submission was refused".to_string(),
+                })
+            }
+        }
+    }
+
+    // ------------------------------------------------------------
+    /// Waits for submissions, in the order they were sent.
+    // ------------------------------------------------------------
+    pub(crate) fn wait_all(
+        &self,
+        sent: impl IntoIterator<Item = wgpu::SubmissionIndex>,
+    ) -> Result<(), Error> {
+        sent.into_iter().try_for_each(|index| self.finished(index))
     }
 
     // ----------------------------------------------------------------------
@@ -376,7 +410,7 @@ impl Gpu {
     // --------------------------------------------------------------------------------
     pub fn settle(&self) -> Result<(), Error> {
         self.alive()?;
-        let index = self.queue.submit([]);
+        let index = self.send([])?;
         self.wait(index, WAIT)?;
         // What that submission held is let go here.
         self.pump();
@@ -417,7 +451,7 @@ impl Gpu {
             }
 
             let began = Instant::now();
-            let index = self.queue.submit([encoder.finish()]);
+            let index = self.send([encoder.finish()])?;
             // Asked for before the wait, so that one wait brings both.
             let asked = clock.as_ref().map(|clock| (clock, clock.ask()));
             self.finished(index)?;
@@ -610,7 +644,7 @@ mod tests {
                 pass.set_bind_group(0, &group, &[]);
                 pass.dispatch_workgroups(4096, 1, 1);
                 drop(pass);
-                gpu.queue().submit([encoder.finish()])
+                gpu.send([encoder.finish()]).expect("submitted")
             };
 
             let several = |count: usize| (0..count).map(|_| submit()).collect::<Vec<_>>();

@@ -9,7 +9,8 @@ every view and writes one picture with its camera record.
 # Notes and constraints
 It reads the folder at one state and writes only the picture and the record, under work/views
 unless --out names another place; that is a .png file, and never one of the folder's own files nor
-one it was made from. Point and face numbers are those of one part.
+one it was made from. Point and face numbers are those of one part. Views and yaws are counted
+from the front of the folder.
 ========================================================================= BLOCK_HEADER_END */
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -21,35 +22,25 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::thread;
 
 use glam::DVec3;
-use serde_json::{Value, json};
 
+use modelique_core::camera::{Camera, Front};
 use modelique_core::command::{Args, Command, Opt, Touches};
 use modelique_core::folder::{Folder, View};
+use modelique_core::marks::{Colour, MarkFile, Marks, digest};
 use modelique_core::model::{Model, Part};
+use modelique_core::reference::Reference;
 use modelique_core::run::{Context, Failure, Reply, work_folder};
+use modelique_core::select::{self, Selection, Selections};
 use modelique_core::settings::{Project, User};
+use modelique_core::views::{On, Pane, ViewRecord, part_digest, reference_digest};
 use modelique_gpu::{Gpu, Purpose, Texture, Wanted, open};
 
-use crate::camera::Camera;
-use crate::found::{Colour, MarkFile, Marks, Region, Source, digest, regions};
 use crate::kept;
 use crate::material::{Blend, Material};
 use crate::overlay::{self, BRIGHT_EDGE, Canvas, EDGE, LOCK, POINT, RIM, Word};
 use crate::raster::{Drawn, Light, Shading, Stage, Surface};
 use crate::shape::{Piece, Shape};
 use crate::traced::{self, Traced};
-
-// ----------------------------------------------------------------------
-/// The face colours of named selections, one after another.
-// ----------------------------------------------------------------------
-const TINTS: [Colour; 6] = [
-    [228, 156, 120],
-    [150, 190, 130],
-    [130, 170, 215],
-    [205, 160, 210],
-    [215, 200, 120],
-    [130, 195, 195],
-];
 
 // ------------------------------------------------------------
 /// The colour of a face in no selection.
@@ -237,16 +228,17 @@ struct Taken {
     // Name of a material, and what it is or why it cannot be read.
     materials: HashMap<String, Result<(Material, Option<String>), String>>,
     files: HashMap<String, Vec<u8>>,
-    regions: BTreeMap<String, Region>,
+    regions: Selections,
     marks: Option<MarkFile>,
-    source: Option<Source>,
+    source: Option<Reference>,
+    front: Front,
     // The states asked for by --compare and --last, in that order.
     earlier: Vec<Model>,
     // The state --outline asks for, when it is an earlier one.
     outlined: Option<Model>,
-    // How the folder was made, being made ready, when points may have moved since and that state is not drawn anyway.
-    kept: Option<thread::JoinHandle<Result<Shape, String>>>,
-    // Whether no step leads back from here to how the folder was made.
+    // The parts as they came in, being made ready, when they differ from now and are not drawn anyway.
+    kept: Option<thread::JoinHandle<Shape>>,
+    // Whether the parts are as they came in.
     unchanged: bool,
 }
 
@@ -269,7 +261,7 @@ struct Aimed<'a> {
 /// One picture of the sheet: what is drawn and with what on it.
 // ======================================================================
 struct Side<'a> {
-    on: &'static str,
+    on: On,
     // The model drawn; none for the reference, which has nothing written on it.
     model: Option<&'a Model>,
     // Which entry of the drawn shapes.
@@ -333,6 +325,10 @@ fn run(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         None => view_list(taken.project.render_views.iter().map(String::as_str))
             .map_err(|e| format!("views in project.toml: {e}"))?,
     };
+    let views: Vec<(f64, f64)> = views
+        .into_iter()
+        .map(|(yaw, pitch)| (yaw + taken.front.yaw(), pitch))
+        .collect();
     // The pictures are all held until the sheet of them is written.
     let sides = asked.states.len() + usize::from(asked.mesh) + usize::from(asked.source);
     let panes = (views.len() * sides) as u64;
@@ -378,8 +374,8 @@ fn run(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
             "part {name}: drawn without its normal maps, as no tangents could be made: {why}"
         ));
     }
-    // A mesh that has no faces yet stands beside its reference empty.
-    if now.ends.is_empty() && asked.mesh && !asked.source {
+    // A mesh that has no faces yet is drawn empty, framed on its reference.
+    if now.ends.is_empty() && asked.mesh && taken.source.is_none() {
         return Err("there is nothing to draw: the shown parts have no faces"
             .to_string()
             .into());
@@ -390,8 +386,8 @@ fn run(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
     for (which, model) in asked.states.iter().zip(&taken.earlier) {
         sides.push(Side {
             on: match which {
-                Earlier::Opened => "opened",
-                Earlier::Last => "last",
+                Earlier::Opened => On::Opened,
+                Earlier::Last => On::Last,
             },
             model: Some(model),
             shape: shapes.len(),
@@ -401,10 +397,16 @@ fn run(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
 
     if let Some(source) = &taken.source {
         let mut shape = Shape::default();
-        shape.add_bare("source", &source.co, &source.corners, &source.ends, bare);
+        shape.add_bare(
+            "source",
+            &source.posed(),
+            &source.corners,
+            &source.ends,
+            bare,
+        );
         if asked.source {
             sides.push(Side {
-                on: "source",
+                on: On::Source,
                 model: None,
                 shape: shapes.len(),
             });
@@ -418,7 +420,7 @@ fn run(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
     shapes.push(now);
     if asked.mesh {
         sides.push(Side {
-            on: "mesh",
+            on: On::Mesh,
             model: Some(&taken.model),
             shape: now_at,
         });
@@ -435,10 +437,7 @@ fn run(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         }
     };
 
-    let kept = kept
-        .map(|made| joined(made.join()))
-        .transpose()?
-        .transpose()?;
+    let kept = kept.map(|made| joined(made.join())).transpose()?;
 
     // The cameras, all framing the same place at the same scale.
     let on_mesh = region.is_some() || (asked.mesh && !shapes[now_at].ends.is_empty());
@@ -535,10 +534,10 @@ fn run(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
 
     for (column, side) in sides.iter().enumerate() {
         let shape = &shapes[side.shape];
-        let tints = tints(shape, &taken.regions, side.on != "source");
+        let tints = tints(shape, side.model, &taken.regions);
         // The reference has no materials of its own.
         let (worn, worn_pictures) = match side.on {
-            "source" => (&surfaces[..1], &pictures[..0]),
+            On::Source => (&surfaces[..1], &pictures[..0]),
             _ => (&surfaces[..], &pictures[..]),
         };
         let mut drawer = match rays {
@@ -565,7 +564,7 @@ fn run(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         .map_err(|e| Failure::Tool(e.to_string()))?;
 
         let dressed = match side.model {
-            None => Dressing::default(),
+            None => dress_source(shape, &taken),
             Some(model) => dress(
                 shape,
                 model,
@@ -632,22 +631,45 @@ fn run(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
 
     // What was drawn, so that a pixel of the picture can be traced back.
     let across = canvases.len().min(across);
-    let panes: Vec<Value> = (0..canvases.len())
+    let drawn: Vec<(BTreeMap<String, String>, Option<String>)> = sides
+        .iter()
+        .map(|side| match side.model {
+            Some(model) => {
+                let parts = model
+                    .parts
+                    .iter()
+                    .filter(|part| shown(part))
+                    .map(|part| (part.name.clone(), part_digest(model, part)))
+                    .collect();
+                (parts, None)
+            }
+            None => (BTreeMap::new(), taken.source.as_ref().map(reference_digest)),
+        })
+        .collect();
+    let panes = (0..canvases.len())
         .map(|i| {
             let (row, column) = (i / sides.len(), i % sides.len());
             let camera = &cameras[row];
-            json!({
-                "left": (i % across) as u32 * (res + overlay::GAP),
-                "top": (i / across) as u32 * (res + overlay::GAP),
-                "on": sides[column].on,
-                "yaw": views[row].0,
-                "pitch": views[row].1,
-                "center": camera.center.to_array(),
-                "size": camera.size,
-            })
+            Pane {
+                left: (i % across) as u32 * (res + overlay::GAP),
+                top: (i / across) as u32 * (res + overlay::GAP),
+                on: sides[column].on,
+                yaw: views[row].0,
+                pitch: views[row].1,
+                center: camera.center.to_array(),
+                size: camera.size,
+                parts: drawn[column].0.clone(),
+                reference: drawn[column].1.clone(),
+            }
         })
         .collect();
-    let record = json!({"state": taken.state, "res": res, "panes": panes});
+    let record = ViewRecord {
+        state: taken.state,
+        res,
+        panes,
+    }
+    .value();
+    let panes = record["panes"].clone();
 
     let path = match &asked.out {
         Some(path) => {
@@ -950,6 +972,7 @@ fn shading(asked: &Asked, project: &Project) -> Result<(Shading, bool), Failure>
         || asked.marks.is_some()
         || !asked.states.is_empty()
         || asked.outline.is_some()
+        || asked.region.is_some()
         || asked.plain
         || asked.source;
     let word = match &asked.shading {
@@ -1001,23 +1024,22 @@ fn take(folder: &Folder, asked: &Asked) -> Result<Taken, Failure> {
     };
     let drawn_opened = asked.states.contains(&Earlier::Opened) || outline == Some(Earlier::Opened);
     let on_mesh = asked.mesh || asked.region.is_some();
-    let (state, load, before, kept, unchanged, materials, files, selected, marks, source) = folder
+    let (state, load, before, opened, materials, files, regions, marks, source, front) = folder
         .read(|view| {
             let load = view.load_model()?;
+            // None for the parts as they came in, which are made from the model of now.
             let before = asked
                 .states
                 .iter()
                 .copied()
                 .chain(outline)
-                .map(|which| load_earlier(view, which))
-                .collect::<Result<Vec<_>, _>>()?;
-            // The frame is kept on how the folder was made.
-            let kept = match view.steps_to_opened() {
-                Some(steps) if steps > 0 && on_mesh && !drawn_opened => {
-                    view.load_model_back(steps)?
-                }
-                _ => None,
-            };
+                .map(|which| match which {
+                    Earlier::Opened => Ok(None),
+                    Earlier::Last => load_last(view).map(Some),
+                })
+                .collect::<Result<Vec<_>, String>>()?;
+            // The frame is kept on how the parts came in, so they are read whatever is drawn.
+            let opened = view.load_opened()?;
             let mut materials = HashMap::new();
             let mut files = HashMap::new();
             for path in view.list("work/material")? {
@@ -1045,71 +1067,108 @@ fn take(folder: &Folder, asked: &Asked) -> Result<Taken, Failure> {
                 materials.insert(name.to_string(), parsed);
             }
 
-            let selected = view.bytes("work/select.json")?;
+            let regions = view.selections()?;
             let marks = match &asked.marks {
                 Some(name) => Some(read_marks(view, name)?),
                 None => None,
             };
             let source = if asked.source || asked.outline.as_deref() == Some("source") {
-                Some(view.bytes("work/source/geometry.npz")?.ok_or(
-                    "there is no reference model in this folder (work/source/geometry.npz)",
+                Some(view.reference()?.ok_or(
+                    "there is no reference model in this folder (work/target or work/source)",
                 )?)
             } else {
                 None
             };
+            let front = view.shaping()?.front()?;
 
             Ok((
                 view.state(),
                 load,
                 before,
-                kept,
-                view.steps_to_opened() == Some(0),
+                opened,
                 materials,
                 files,
-                selected,
+                regions,
                 marks,
                 source,
+                front,
             ))
         })?;
 
+    let model = load()?;
+    let opened = opened(&model)?;
+    if drawn_opened && opened.parts.is_empty() && !model.parts.is_empty() {
+        return Err(
+            "--compare and --outline opened: no part of this folder came in from a file"
+                .to_string()
+                .into(),
+        );
+    }
+
+    let unchanged = as_it_came(&opened, &model);
+    let mut earlier = before
+        .into_iter()
+        .map(|load| match load {
+            Some(load) => load(),
+            None => Ok(opened.clone()),
+        })
+        .collect::<Result<Vec<_>, String>>()?;
+    // The one for the outline was asked for last.
+    let outlined = outline.and_then(|_| earlier.pop());
+
+    // What has no faces yet is framed on the reference.
+    let bare = model
+        .parts
+        .iter()
+        .filter(|part| asked.parts.is_empty() || asked.parts.contains(&part.name))
+        .all(|part| part.mesh.faces() == 0);
+    let source = match source {
+        None if bare && asked.mesh => folder.read(|view| view.reference())?,
+        source => source,
+    };
+
     let parts = asked.parts.clone();
-    let kept = kept.map(|load| {
+    let kept = (on_mesh && !drawn_opened && !unchanged).then(|| {
         thread::spawn(move || {
             let shown = |part: &Part| parts.is_empty() || parts.contains(&part.name);
             // Only the places are of use: no materials, so no tangents.
-            load().map(|model| Shape::of(&model, shown, |_| (0, false)))
+            Shape::of(&opened, shown, |_| (0, false))
         })
     });
-    let mut earlier = before
-        .into_iter()
-        .map(|load| load())
-        .collect::<Result<Vec<_>, _>>()?;
-    // The one for the outline was asked for last.
-    let outlined = outline.and_then(|_| earlier.pop());
 
     Ok(Taken {
         state,
         project,
-        model: load()?,
+        model,
         earlier,
         outlined,
         kept,
         unchanged,
         materials,
         files,
-        regions: match selected {
-            Some(text) => regions(&text)?,
-            None => BTreeMap::new(),
-        },
+        regions,
         marks: match marks {
             Some((name, text)) => Some(MarkFile::parse(&text, &name)?),
             None => None,
         },
-        source: match source {
-            Some(bytes) => Some(Source::parse(&bytes)?),
-            None => None,
-        },
+        source,
+        front,
     })
+}
+
+// ------------------------------------------------------------
+/// Whether the parts and their points and faces are those that came in.
+// ------------------------------------------------------------
+fn as_it_came(opened: &Model, now: &Model) -> bool {
+    opened.parts.len() == now.parts.len()
+        && now.parts.iter().all(|part| {
+            opened.part(part.id()).is_some_and(|then| {
+                then.place == part.place
+                    && then.mesh.co == part.mesh.co
+                    && then.mesh.corners == part.mesh.corners
+                    && then.mesh.ends == part.mesh.ends
+            })
+        })
 }
 
 // --------------------------------------------------------------------------------
@@ -1167,26 +1226,13 @@ fn read_marks(view: &View, name: &str) -> Result<(String, Vec<u8>), String> {
 }
 
 // --------------------------------------------------------------------------------
-/// The files of an earlier state, to make its model of them after the
-/// folder is let go.
+/// The files of the state before the last step, to make its model of them
+/// after the folder is let go.
 // --------------------------------------------------------------------------------
-fn load_earlier(
-    view: &View,
-    which: Earlier,
-) -> Result<impl FnOnce() -> Result<Model, String> + use<>, String> {
-    let (option, steps) = match which {
-        Earlier::Opened => {
-            let option = "--compare and --outline opened";
-            let steps = view.steps_to_opened().ok_or_else(|| {
-                format!("{option}: the folder has dropped its oldest steps, so how it was made is not known any more")
-            })?;
-            (option, steps)
-        }
-        Earlier::Last => ("--last and --outline last", 1),
-    };
-
-    view.load_model_back(steps)?
-        .ok_or_else(|| format!("{option}: there is no earlier step in this folder"))
+fn load_last(view: &View) -> Result<impl FnOnce() -> Result<Model, String> + use<>, String> {
+    view.load_model_back(1)?.ok_or_else(|| {
+        "--last and --outline last: there is no earlier step in this folder".to_string()
+    })
 }
 
 // endregion: Reading
@@ -1288,7 +1334,7 @@ fn surfaces(
 fn numbered_part(
     asked: &Asked,
     model: &Model,
-    region: Option<&Region>,
+    region: Option<&Selection>,
 ) -> Result<Option<String>, Failure> {
     if asked.ids.is_none() && asked.center.is_none() {
         return Ok(None);
@@ -1330,7 +1376,7 @@ fn places_of(shape: &Shape, piece: &Piece, numbers: &[u32]) -> Result<Vec<usize>
 // ----------------------------------------------------------------------
 /// The points a selection covers: its own and those of its faces.
 // ----------------------------------------------------------------------
-fn covered(shape: &Shape, piece: &Piece, region: &Region) -> Vec<usize> {
+fn covered(shape: &Shape, piece: &Piece, region: &Selection) -> Vec<usize> {
     let by_number = shape.points_by_number(piece);
     let faces: HashSet<u32> = region.faces.iter().copied().collect();
     let mut out: BTreeSet<usize> = region
@@ -1359,7 +1405,7 @@ fn piece<'a>(shape: &'a Shape, name: &str) -> Option<&'a Piece> {
 /// The points of a shape that a frame holds: those its faces use, or what
 /// the selection covers.
 // --------------------------------------------------------------------------------
-fn framed(shape: &Shape, region: Option<&Region>) -> Vec<DVec3> {
+fn framed(shape: &Shape, region: Option<&Selection>) -> Vec<DVec3> {
     match region {
         Some(region) => piece(shape, &region.part)
             .map(|piece| covered(shape, piece, region))
@@ -1386,7 +1432,7 @@ fn cameras(
     views: &[(f64, f64)],
     res: u32,
     aimed: &Aimed,
-    region: Option<&Region>,
+    region: Option<&Selection>,
     numbered: Option<&str>,
 ) -> Result<Vec<Camera>, Failure> {
     let shape = aimed.framed;
@@ -1516,12 +1562,31 @@ impl Dressing {
     }
 }
 
+// The marks that were made for the source as it stands.
+fn dress_source(shape: &Shape, taken: &Taken) -> Dressing {
+    let mut out = Dressing::default();
+    let (Some(source), Some(file)) = (&taken.source, &taken.marks) else {
+        return out;
+    };
+    let of = reference_digest(source);
+    let found = file
+        .states
+        .iter()
+        .find(|(name, made_for, _)| name == "source" && *made_for == of);
+    let at = shape.pieces.iter().position(|piece| piece.name == "source");
+    if let (Some((_, _, marks)), Some(at)) = (found, at) {
+        out.marks.push((at, marks.clone()));
+    }
+
+    out
+}
+
 fn dress(
     shape: &Shape,
     model: &Model,
     taken: &Taken,
     asked: &Asked,
-    region: Option<&Region>,
+    region: Option<&Selection>,
     numbered: Option<&str>,
     line: Option<Colour>,
 ) -> Result<Dressing, Failure> {
@@ -1700,27 +1765,26 @@ fn decorate(
 }
 
 // --------------------------------------------------------------------------------
-/// The face colours for solid shading: those of the selections a face is in.
+/// The face colours for solid shading: those of the selections a face is in,
+/// as a saved .blend has them. The reference, which has no model, has none.
 // --------------------------------------------------------------------------------
-fn tints(shape: &Shape, regions: &BTreeMap<String, Region>, selections: bool) -> Vec<[f32; 3]> {
+fn tints(shape: &Shape, model: Option<&Model>, regions: &Selections) -> Vec<[f32; 3]> {
     let colour = |c: Colour| c.map(|x| f32::from(x) / 255.0);
     let mut out = vec![colour(BARE); shape.ends.len()];
-
-    if !selections {
+    let Some(model) = model else {
         return out;
-    }
+    };
 
-    for (at, region) in regions.values().enumerate() {
-        let Some(piece) = piece(shape, &region.part) else {
+    let tinted = select::tints(model, regions);
+    for piece in &shape.pieces {
+        let part = model.part_named(&piece.name);
+        let Some(faces) = part.and_then(|part| tinted.get(&part.id())) else {
             continue;
         };
-        let faces: HashSet<u32> = region.faces.iter().copied().collect();
-        for face in piece
-            .faces
-            .clone()
-            .filter(|&f| faces.contains(&shape.face_ids[f]))
-        {
-            out[face] = colour(TINTS[at % TINTS.len()]);
+        for face in piece.faces.clone() {
+            if let Some(&tint) = faces.get(&shape.face_ids[face]) {
+                out[face] = colour(tint);
+            }
         }
     }
 

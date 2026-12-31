@@ -1,0 +1,13 @@
+[package]
+name = "modelique-mesh-comb"
+description = "Comb the flow of the faces of a mesh."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelique-core.workspace = true
+modelique-mesh.workspace = true
+modelique-mesh-solve.workspace = true
+serde_json.workspace = true

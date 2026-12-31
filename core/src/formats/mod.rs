@@ -52,6 +52,7 @@ use std::path::Path;
 use crate::carry::{Change, Lost, Origin, carried};
 use crate::mesh::{Attribute, Domain, Mesh, Values};
 use crate::model::{Model, Part, Place, Up};
+use crate::vec3::{add, cross, dot, sub};
 
 // ============================================================
 /// A kind of file that models are read from or written to.
@@ -209,33 +210,69 @@ pub fn y_up<T: Copy + std::ops::Neg<Output = T>>(p: [T; 3]) -> [T; 3] {
 
 // region: faces
 
-// ----------------------------------------------------------------------
-/// The triangles of a face, as places within the face. A quad that
-/// would fold from its first corner is cut the other way, and larger
-/// faces are cut ear by ear.
-// ----------------------------------------------------------------------
+// --------------------------------------------------------------------------------
+/// The triangles of a face, as places within the face, as it is shown and
+/// written: a quad is cut from its first corner, or the other way where it
+/// would fold like that, and a larger face ear by ear.
+// --------------------------------------------------------------------------------
 pub fn triangles(co: &[[f64; 3]], face: &[u32]) -> Vec<[usize; 3]> {
-    let at = |i: usize| co[face[i] as usize];
+    cut(face.len(), |i| co[face[i] as usize], false)
+}
+
+// --------------------------------------------------------------------------------
+/// The same for a face that is measured: a quad is cut along its shorter
+/// diagonal and a larger face from its first corner to all others. A quad
+/// that is merely bent keeps that diagonal; only where it leaves the outline
+/// or a triangle without area, as in a dented face, is it cut the other way.
+/// A larger face is then cut as `triangles` does.
+// --------------------------------------------------------------------------------
+pub fn measured_triangles(co: &[[f64; 3]], face: &[usize]) -> Vec<[usize; 3]> {
+    cut(face.len(), |i| co[face[i]], true)
+}
+
+// The triangles of a face of `count` corners, `at` giving where each is.
+fn cut(count: usize, at: impl Fn(usize) -> [f64; 3], measured: bool) -> Vec<[usize; 3]> {
     let turn = |a: usize, b: usize, c: usize| cross(sub(at(b), at(a)), sub(at(c), at(a)));
-    match face.len() {
+    match count {
+        0..3 => Vec::new(),
         3 => vec![[0, 1, 2]],
         4 => {
             // Both triangles of a cut have area and face the same way.
             let good = |a: [f64; 3], b: [f64; 3]| dot(a, b) > 1e-9 * (dot(a, a) + dot(b, b));
+            let length = |a: usize, b: usize| dot(sub(at(b), at(a)), sub(at(b), at(a)));
             let (first, second) = (turn(0, 1, 2), turn(0, 2, 3));
-            let other = good(turn(0, 1, 3), turn(1, 2, 3));
-            match !good(first, second) && (other || dot(first, second) < 0.0) {
+            let (keeps, crosses) = (good(first, second), good(turn(0, 1, 3), turn(1, 2, 3)));
+            // A triangle within the outline faces the way of the whole face; that of a bent one does too.
+            let normal = cross(sub(at(2), at(0)), sub(at(3), at(1)));
+            let inside = |a: [f64; 3]| dot(a, normal) > 1e-9 * dot(normal, normal);
+            let other = match measured {
+                false => !keeps && (crosses || dot(first, second) < 0.0),
+                // The shorter diagonal, unless it leaves the outline and the other one will do.
+                true => match length(1, 3) < length(0, 2) {
+                    true => !keeps || inside(turn(0, 1, 3)) && inside(turn(1, 2, 3)),
+                    false => crosses && !(inside(first) && inside(second)),
+                },
+            };
+            match other {
                 true => vec![[0, 1, 3], [1, 2, 3]],
                 false => vec![[0, 1, 2], [0, 2, 3]],
             }
         }
-        count => {
+        _ => {
             let mut normal = [0.0; 3];
             // Counted from the first corner: far from the origin, products of the places themselves lose a small
             // face in their rounding.
             for i in 0..count {
                 let (a, b) = (sub(at(i), at(0)), sub(at((i + 1) % count), at(0)));
                 normal = add(normal, cross(a, b));
+            }
+            // A corner on a straight side gives a triangle without area.
+            let turned = |a: usize, b: usize, c: usize| {
+                dot(turn(a, b, c), normal) > 1e-9 * dot(normal, normal)
+            };
+
+            if measured && (1..count - 1).all(|i| turned(0, i, i + 1)) {
+                return (1..count - 1).map(|i| [0, i, i + 1]).collect();
             }
 
             let mut left: Vec<usize> = (0..count).collect();
@@ -252,9 +289,7 @@ pub fn triangles(co: &[[f64; 3]], face: &[u32]) -> Vec<[usize; 3]> {
                         side(a, b) >= 0.0 && side(b, c) >= 0.0 && side(c, a) >= 0.0
                     };
                     let others = left.iter().filter(|&&p| p != a && p != b && p != c);
-                    // A corner on a straight side gives a triangle without area, which is no ear.
-                    let turned = dot(turn(a, b, c), normal) > 1e-9 * dot(normal, normal);
-                    turned && !others.copied().any(inside)
+                    turned(a, b, c) && !others.copied().any(inside)
                 });
 
                 // A face that crosses itself has no ear; any cut is as good then.
@@ -267,26 +302,6 @@ pub fn triangles(co: &[[f64; 3]], face: &[u32]) -> Vec<[usize; 3]> {
             out
         }
     }
-}
-
-pub(crate) fn add(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] + b[0], a[1] + b[1], a[2] + b[2]]
-}
-
-pub(crate) fn sub(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [a[0] - b[0], a[1] - b[1], a[2] - b[2]]
-}
-
-pub(crate) fn dot(a: [f64; 3], b: [f64; 3]) -> f64 {
-    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
-}
-
-pub(crate) fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
-    [
-        a[1] * b[2] - a[2] * b[1],
-        a[2] * b[0] - a[0] * b[2],
-        a[0] * b[1] - a[1] * b[0],
-    ]
 }
 
 pub(crate) fn normalized(a: [f64; 3]) -> [f64; 3] {

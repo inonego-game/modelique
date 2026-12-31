@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : command.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 The tables that describe commands, and the words given to one, checked against what it takes.
@@ -101,9 +101,10 @@ pub struct Command {
     // ------------------------------------------------------------
     pub name: &'static str,
 
-    // ------------------------------------------------------------
-    /// What it does, in a line.
-    // ------------------------------------------------------------
+    // ----------------------------------------------------------------------
+    /// What it does, in a line. Further lines say more and are only shown
+    /// by the help of the command itself.
+    // ----------------------------------------------------------------------
     pub about: &'static str,
 
     // ----------------------------------------------------------------------

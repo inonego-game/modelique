@@ -1,6 +1,6 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
 File    : run.rs
-Updated : 2026-12-30
+Updated : 2026-12-31
 
 # Description
 Runs one command line: finds the command, runs it with what is known about the caller, and writes the answer.
@@ -13,6 +13,7 @@ Exit codes: 0 done, 1 something is wrong with the request or a file, 2 the tool 
 
 use std::any::Any;
 use std::collections::BTreeMap;
+use std::fs;
 use std::io::Write;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Component, Path, PathBuf};
@@ -74,6 +75,18 @@ impl<'a> Context<'a> {
 
         let path = self.cwd.join(given);
         Ok(std::path::absolute(&path).unwrap_or(path))
+    }
+
+    // ----------------------------------------------------------------------
+    /// What stands in a text file that the caller names, without the byte
+    /// order mark that some programs put in front.
+    // ----------------------------------------------------------------------
+    pub fn text(&self, given: &str) -> Result<String, String> {
+        let text = fs::read_to_string(self.path(given)?).map_err(|e| format!("{given}: {e}"))?;
+        Ok(text
+            .strip_prefix('\u{feff}')
+            .map(str::to_string)
+            .unwrap_or(text))
     }
 
     // --------------------------------------------------------------------------------
@@ -142,6 +155,17 @@ impl Reply {
     // ------------------------------------------------------------
     pub fn set(&mut self, name: &str, value: impl Into<Value>) {
         self.data.insert(name.into(), value.into());
+    }
+
+    // ----------------------------------------------------------------------
+    /// Add to a list of the answer as JSON; the list begins where there is
+    /// none of that name.
+    // ----------------------------------------------------------------------
+    pub fn append(&mut self, name: &str, values: Vec<String>) {
+        let found = self.data.entry(name).or_insert_with(|| json!([]));
+        if let Some(list) = found.as_array_mut() {
+            list.extend(values.into_iter().map(Value::from));
+        }
     }
 
     // ----------------------------------------------------------------------
@@ -411,9 +435,10 @@ fn no_command(
 }
 
 fn listed(commands: &[&Command]) -> String {
-    let lines = commands
-        .iter()
-        .map(|command| format!("  {:<14} {}", command.name, command.about));
+    let lines = commands.iter().map(|command| {
+        let about = command.about.lines().next().unwrap_or_default();
+        format!("  {:<14} {about}", command.name)
+    });
     lines.collect::<Vec<_>>().join("\n")
 }
 

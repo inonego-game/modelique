@@ -11,7 +11,7 @@ A file has Y up unless told otherwise. One UV set goes into it. The materials it
 in other files, which go along with it. The colour behind a point is sRGB encoded.
 ========================================================================= BLOCK_HEADER_END */
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fmt::Write;
 
 use super::glb_write::surface_normals;
@@ -19,7 +19,7 @@ use super::{
     Degree, Names, Options, Reading, add, axes, degree, in_world, mirrored, normalized, y_up, z_up,
 };
 use crate::mesh::{Attribute, Domain, Mesh, Mix, Uv, Values};
-use crate::model::{Model, Up};
+use crate::model::{Model, Part, Up};
 use crate::srgb::{from_linear, to_linear};
 
 // ================================================================================
@@ -349,13 +349,15 @@ impl Obj {
         };
         let mut lines: Vec<Option<String>> = self.lines.iter().cloned().map(Some).collect();
         let mut remade: Vec<(usize, &Mesh)> = Vec::new();
+        // The new normal of each corner of the file that only turned with its points, by face and corner.
+        let mut turned: BTreeMap<(usize, usize), [f32; 3]> = BTreeMap::new();
         let mut changed = false;
         // A point that several parts share is not moved where it stands.
         let mut users: HashMap<usize, usize> = HashMap::new();
         for &point in self.parts.iter().flat_map(|(_, points)| points) {
             *users.entry(point).or_default() += 1;
         }
-        for (id, (_, points)) in self.parts.iter().enumerate() {
+        for (id, (faces, points)) in self.parts.iter().enumerate() {
             let old = &then
                 .part(id as u32)
                 .ok_or("a part of the file is missing")?
@@ -373,7 +375,9 @@ impl Obj {
                 .iter()
                 .enumerate()
                 .all(|(p, point)| part.mesh.co.get(p) == old.co.get(p) || users[point] == 1);
-            if made == Degree::Points && part.mesh.normal == old.normal && alone {
+            let normals = part.mesh.normal.as_ref().zip(old.normal.as_ref());
+            if made == Degree::Points && alone && part.mesh.normal.is_some() == old.normal.is_some()
+            {
                 for (p, &point) in points.iter().enumerate() {
                     if part.mesh.co[p] != old.co[p] {
                         lines[self.at[0][point]] = Some(vertex(
@@ -382,31 +386,112 @@ impl Obj {
                         ));
                     }
                 }
+                if let Some((new, was)) = normals {
+                    let corners = faces
+                        .iter()
+                        .flat_map(|&f| (0..self.faces[f].corners.len()).map(move |k| (f, k)));
+                    for (at, (f, k)) in corners.enumerate() {
+                        if new[at] != was[at] && self.faces[f].corners[k].normal.is_some() {
+                            let n = turn(new[at].map(f64::from)).map(|x| x as f32);
+                            turned.insert((f, k), n);
+                        }
+                    }
+                }
             } else {
                 remade.push((id, &part.mesh));
             }
         }
-        if !changed {
+        // Parts that were made in the folder go behind what the file has.
+        let added: Vec<Part> = now
+            .parts
+            .iter()
+            .filter(|part| then.part(part.id()).is_none())
+            .cloned()
+            .collect();
+        if !changed && added.is_empty() {
             return Ok((original.to_vec(), Vec::new()));
         }
 
-        let (lines, notes) = match remade.is_empty() {
+        self.turn_in_place(&mut lines, &remade, &mut turned);
+        let (lines, mut notes) = match remade.is_empty() && turned.is_empty() {
             true => (lines.into_iter().flatten().collect(), Vec::new()),
-            false => self.rewrite(&lines, &remade, then, now, scale)?,
+            false => self.rewrite(&lines, &remade, &turned, then, now, scale)?,
         };
         let mut out: String = lines.join("\n");
         out.push('\n');
+        if !added.is_empty() {
+            let count = |kind: &str| 1 + out.lines().filter(|l| l.starts_with(kind)).count();
+            let start = [count("v "), count("vt "), count("vn ")];
+            // A material holds until another is named, and a part without one takes none over.
+            let named = out.lines().any(|line| line.starts_with("usemtl"));
+            let model = Model {
+                up: now.up,
+                parts: added,
+                ..Model::default()
+            };
+            let (text, more) = written(&model, self.up, scale, start, named);
+            out.push_str(&text);
+            notes.extend(more);
+        }
+
         Ok((out.into_bytes(), notes))
     }
 
     // --------------------------------------------------------------------------------
-    /// Write the parts in `remade` anew where their first face was, and renumber
-    /// what comes after.
+    /// Write a turned normal into its own line where all corners that name the
+    /// line turned alike. What is left in `turned` needs a line of its own.
+    // --------------------------------------------------------------------------------
+    fn turn_in_place(
+        &self,
+        lines: &mut [Option<String>],
+        remade: &[(usize, &Mesh)],
+        turned: &mut BTreeMap<(usize, usize), [f32; 3]>,
+    ) {
+        let redone: BTreeSet<usize> = remade
+            .iter()
+            .flat_map(|&(id, _)| self.parts[id].0.iter().copied())
+            .collect();
+        // The corners that name each line, outside the parts that are written anew.
+        let mut users: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        for (f, face) in self.faces.iter().enumerate() {
+            if redone.contains(&f) {
+                continue;
+            }
+            for (k, corner) in face.corners.iter().enumerate() {
+                if let Some(normal) = corner.normal {
+                    users.entry(normal).or_default().push((f, k));
+                }
+            }
+        }
+
+        for (normal, corners) in users {
+            let values: Vec<Option<[u32; 3]>> = corners
+                .iter()
+                .map(|at| turned.get(at).map(|n| n.map(f32::to_bits)))
+                .collect();
+            // A corner that did not turn keeps the line as it is.
+            let Some(Some(first)) = values.iter().all(Option::is_some).then(|| values[0]) else {
+                continue;
+            };
+            let [x, y, z] = first.map(f32::from_bits);
+            lines[self.at[2][normal]] = Some(format!("vn {x} {y} {z}"));
+            for (at, value) in corners.iter().zip(&values) {
+                if *value == Some(first) {
+                    turned.remove(at);
+                }
+            }
+        }
+    }
+
+    // --------------------------------------------------------------------------------
+    /// Write the parts in `remade` anew where their first face was, give the
+    /// corners of `turned` normals of their own, and renumber what comes after.
     // --------------------------------------------------------------------------------
     fn rewrite(
         &self,
         lines: &[Option<String>],
         remade: &[(usize, &Mesh)],
+        turned: &BTreeMap<(usize, usize), [f32; 3]>,
         then: &Model,
         now: &Model,
         scale: f64,
@@ -473,7 +558,9 @@ impl Obj {
         let mut count = [0usize; 3];
         let mut seen = [0usize; 3];
         let mut state = ("", "", "");
-        let mut faces = self.faces.iter().peekable();
+        let mut faces = self.faces.iter().enumerate().peekable();
+        // The lines that were added for turned normals, by their values.
+        let mut own_normals: HashMap<[u32; 3], usize> = HashMap::new();
         for (at, line) in lines.iter().enumerate() {
             let kind = self.lines[at].split_whitespace().next().unwrap_or_default();
             if let Some(kind) = ["v", "vt", "vn"].iter().position(|&k| k == kind) {
@@ -489,8 +576,8 @@ impl Obj {
                 continue;
             }
 
-            let face = faces.next_if(|face| face.line == at);
-            if let Some(face) = face {
+            let face = faces.next_if(|(_, face)| face.line == at);
+            if let Some((_, face)) = face {
                 state = (&face.material, &face.group, &face.smooth);
             }
             if let Some(&block) = blocks.get(&at) {
@@ -630,23 +717,37 @@ impl Obj {
                 continue;
             };
             match face {
-                Some(face) => {
+                Some((f, face)) => {
+                    let own: Vec<Option<usize>> = (0..face.corners.len())
+                        .map(|k| {
+                            let n = turned.get(&(f, k))?;
+                            Some(*own_normals.entry(n.map(f32::to_bits)).or_insert_with(|| {
+                                out.push(format!("vn {} {} {}", n[0], n[1], n[2]));
+                                count[2] += 1;
+                                count[2] - 1
+                            }))
+                        })
+                        .collect();
                     let new = |kind: usize, old: usize| numbers[kind].get(&old).map(|&n| n + 1);
-                    let same = face.corners.iter().all(|c| {
-                        new(0, c.point) == Some(c.point + 1)
-                            && c.uv.is_none_or(|i| new(1, i) == Some(i + 1))
-                            && c.normal.is_none_or(|i| new(2, i) == Some(i + 1))
-                    }) && !line.contains('-');
+                    let same = own.iter().all(Option::is_none)
+                        && face.corners.iter().all(|c| {
+                            new(0, c.point) == Some(c.point + 1)
+                                && c.uv.is_none_or(|i| new(1, i) == Some(i + 1))
+                                && c.normal.is_none_or(|i| new(2, i) == Some(i + 1))
+                        })
+                        && !line.contains('-');
                     if same {
                         out.push(line.clone());
                         continue;
                     }
 
                     let mut text = String::from("f");
-                    for c in &face.corners {
+                    for (c, own) in face.corners.iter().zip(own) {
                         let point = new(0, c.point).ok_or("a face lost its point")?;
                         let uv = c.uv.and_then(|i| new(1, i));
-                        write_corner(&mut text, point, uv, c.normal.and_then(|i| new(2, i)));
+                        let normal = own.map(|n| n + 1);
+                        let normal = normal.or_else(|| c.normal.and_then(|i| new(2, i)));
+                        write_corner(&mut text, point, uv, normal);
                     }
                     out.push(text);
                 }
@@ -899,20 +1000,37 @@ fn colors(mesh: &Mesh) -> Option<Vec<[f32; 4]>> {
 /// does not hold.
 // --------------------------------------------------------------------------------
 pub fn export(model: &Model, up: Up) -> (Vec<u8>, Vec<String>) {
+    let (out, notes) = written(model, up, 1.0, [1; 3], false);
+    (out.into_bytes(), notes)
+}
+
+// The objects of a model as the text of an .obj, with `scale` metres to its unit. `start` are the
+// numbers that its first position, UV and normal get; `reset` says that materials were named above.
+fn written(
+    model: &Model,
+    up: Up,
+    scale: f64,
+    start: [usize; 3],
+    reset: bool,
+) -> (String, Vec<String>) {
     let turn = |p: [f64; 3]| match up {
         Up::Y => y_up(p),
         Up::Z => p,
     };
     let mut out = String::new();
     let mut notes = BTreeSet::new();
-    let mut count = [1usize; 3];
+    let mut count = start;
     for part in &model.parts {
-        if part.mesh.faces() == 0 && !part.mesh.co.is_empty() {
-            notes.insert(format!(
+        if part.mesh.faces() > 0 {
+            continue;
+        }
+        notes.insert(match part.mesh.co.is_empty() {
+            true => format!("part {} has no faces yet and is not written", part.name),
+            false => format!(
                 "part {} has no faces; its points and edges are not written",
                 part.name
-            ));
-        }
+            ),
+        });
     }
     let mut parts: Vec<_> = model
         .parts
@@ -924,9 +1042,12 @@ pub fn export(model: &Model, up: Up) -> (Vec<u8>, Vec<String>) {
     for part in parts {
         let mesh = &part.mesh;
         let _ = writeln!(out, "o {}", part.name);
+        if reset && part.materials.is_empty() {
+            out.push_str("usemtl\n");
+        }
         let colored = colors(mesh);
         for (p, &co) in mesh.co.iter().enumerate() {
-            let [x, y, z] = turn(in_world(model, part, co));
+            let [x, y, z] = turn(in_world(model, part, co)).map(|x| x / scale);
             let _ = write!(out, "v {x} {y} {z}");
             if let Some([r, g, b, _]) = colored.as_ref().map(|colored| colored[p]) {
                 let _ = write!(out, " {r} {g} {b}");
@@ -1006,7 +1127,7 @@ pub fn export(model: &Model, up: Up) -> (Vec<u8>, Vec<String>) {
             notes.insert("materials are written by name, without a .mtl file".into());
         }
     }
-    (out.into_bytes(), notes.into_iter().collect())
+    (out, notes.into_iter().collect())
 }
 
 // endregion: a new file

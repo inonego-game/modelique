@@ -25,6 +25,7 @@ use modelique_core::cut::MESH;
 use modelique_core::folder::Folder;
 use modelique_core::formats::{blend, in_world};
 use modelique_core::run::{Context, run};
+use modelique_core::select::Selection;
 
 // ------------------------------------------------------------
 /// A square and a triangle beside it.
@@ -480,6 +481,91 @@ fn a_sheared_object_and_relative_keys_stay_as_they_are_through_a_save() {
     assert_eq!(after[2], before[2].replace("|-1 0 0|", "|-0.75 0 0|"));
     assert_eq!(after[3..], before[3..]);
     assert_eq!(after[4], "second first 0 0 0|0 0 0.5|0 0 0|0 0 0");
+}
+
+// --------------------------------------------------------------------------------
+/// A square whose first side is in the vertex group that `open` locks.
+// --------------------------------------------------------------------------------
+const PINNED: &str = r#"
+import bpy, sys
+bpy.ops.wm.read_factory_settings(use_empty=True)
+me = bpy.data.meshes.new("cloth")
+me.from_pydata([(0, 0, 0), (1, 0, 0), (1, 1, 0), (0, 1, 0)], [], [(0, 1, 2, 3)])
+obj = bpy.data.objects.new("cloth", me)
+bpy.context.scene.collection.objects.link(obj)
+obj.vertex_groups.new(name="pin").add([0, 1], 1.0, "REPLACE")
+bpy.ops.wm.save_as_mainfile(filepath=sys.argv[-1])
+"#;
+
+#[test]
+fn the_pinned_points_of_a_blend_come_in_locked() {
+    let Some(real) = real() else {
+        eprintln!("no Blender here: nothing was checked");
+        return;
+    };
+    let root = scratch("blender-pin");
+    let file = root.join("pinned.blend").display().to_string();
+    let made = Command::new(&real)
+        .args([
+            "--background",
+            "--factory-startup",
+            "--python-expr",
+            PINNED,
+            "--",
+            &file,
+        ])
+        .output()
+        .unwrap();
+    assert!(made.status.success());
+
+    let said = call(&root, &real, here(), "open pinned.blend --into made").unwrap();
+    assert!(
+        said.contains("selection pin: 2 points of part cloth"),
+        "{said}"
+    );
+    let folder = Folder::open(&root.join("made")).unwrap();
+    let selections = folder.read(|view| view.selections()).unwrap();
+    assert!(selections["pin"].locked);
+    assert_eq!(selections["pin"].points, [0, 1]);
+
+    let cut = "mesh cut cloth --edge 0,1 --work made --state 1";
+    let refused = call(&root, &real, here(), cut).unwrap_err();
+    assert!(refused.contains("locked by pin"), "{refused}");
+    let other = "mesh cut cloth --edge 2,3 --work made --state 1";
+    call(&root, &real, here(), other).unwrap();
+
+    // The faces of a selection are written as a color attribute.
+    let mut edit = folder.edit(2, &mut |_| {}).unwrap();
+    let mut selections = edit.selections().unwrap();
+    let all = Selection {
+        part: "cloth".into(),
+        faces: vec![0],
+        ..Selection::default()
+    };
+    selections.insert("front".into(), all);
+    edit.put_selections(&selections).unwrap();
+    edit.commit("select", &mut |_| {}).unwrap();
+    call(&root, &real, here(), "save --out saved.blend --work made").unwrap();
+
+    let file = root.join("saved.blend").display().to_string();
+    let look = "import bpy, sys; bpy.ops.wm.open_mainfile(filepath=sys.argv[-1]); \
+                me = bpy.data.objects['cloth'].data; \
+                colors = me.color_attributes['modelique_regions'].data; \
+                print('painted', [round(x * 255) for x in colors[me.polygons[0].loop_start].color_srgb[:3]])";
+    let shown = Command::new(&real)
+        .args([
+            "--background",
+            "--factory-startup",
+            "--python-expr",
+            look,
+            "--",
+            &file,
+        ])
+        .output()
+        .unwrap();
+    let shown = String::from_utf8_lossy(&shown.stdout);
+    // The second selection that was made has the second color.
+    assert!(shown.contains("painted [150, 190, 130]"), "{shown}");
 }
 
 // --------------------------------------------------------------------------------
