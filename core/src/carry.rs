@@ -334,7 +334,7 @@ fn nearest(shares: &[(u32, f64)]) -> u32 {
     shares.iter().fold((0, f64::MIN), best).0
 }
 
-fn mixed_values(values: &Values, width: usize, shares: &[Shares], mix: Mix) -> Values {
+pub(crate) fn mixed_values(values: &Values, width: usize, shares: &[Shares], mix: Mix) -> Values {
     match values {
         Values::F32(old) => Values::F32(mixed(old, width, shares, mix)),
         Values::U8(old) => Values::U8(mixed(old, width, shares, mix)),
@@ -355,7 +355,7 @@ fn mixed_arrays<const N: usize>(old: &[[f32; N]], shares: &[Shares]) -> Vec<[f32
 }
 
 // Which way a face looks, also a bent one; a face without area looks up the z axis.
-fn face_normal(co: &[[f64; 3]], face: &[u32]) -> [f32; 3] {
+pub(crate) fn face_normal(co: &[[f64; 3]], face: &[u32]) -> [f32; 3] {
     let mut sum = [0.0f64; 3];
     for (&a, &b) in face.iter().zip(face.iter().cycle().skip(1)) {
         let (a, b) = (co[a as usize], co[b as usize]);

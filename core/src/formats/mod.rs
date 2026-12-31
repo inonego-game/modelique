@@ -487,7 +487,7 @@ pub fn filled(part: &Part, source: &Mesh) -> Result<(Mesh, Vec<Lost>), String> {
 /// points since. Corners that shared a point and a normal turn together;
 /// where nothing moved, the numbers stay as they are.
 // --------------------------------------------------------------------------------
-fn turn_normals(mesh: &mut Mesh, source: &Mesh, origin: &Origin) {
+pub fn turn_normals(mesh: &mut Mesh, source: &Mesh, origin: &Origin) {
     if mesh.normal.is_none() {
         return;
     }

@@ -151,6 +151,7 @@ For Codex, use `$HOME/.agents/skills/modelique` instead.
 | `daemon status`, `daemon stop` | the process that keeps the graphics card open |
 | `mesh select`, `list`, `lock`, `unlock` | name places, list them, keep them as they are, free them again |
 | `mesh source`, `new`, `front` | the model points are kept on, an empty part, the side that is the front |
+| `mesh mirror` | make a half part whole |
 | `mesh cut`, `check` | put a point on an edge; check, also against the source |
 | `mesh comb check`, `keep`, `tidy` | find and even out uneven edge flow |
 | `mesh mold mark`, `measure`, `move`, `fit` | name points, measure, reshape, fit onto another model |
@@ -174,7 +175,7 @@ and `--json`.
 
 - modelique does not decide where edges go. You or your agent do, and judge the result from the pictures.
 - `comb` cannot repair a broken layout, such as a pole in the middle of a line. Change the faces first.
-- Symmetry is off until you turn it on, and mirror modifiers are not read.
+- Symmetry is off until you turn it on, and mirror modifiers are not read. `mesh mirror` makes a half whole.
 - New faces and points may have no UV, weights or shape keys. `save` says what is left without them.
 
 ## License

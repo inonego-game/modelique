@@ -27,7 +27,7 @@ use crate::formats::blend::{self, Blend, Blender};
 use crate::formats::glb::Glb;
 use crate::formats::obj::{self, Obj};
 use crate::formats::{
-    Degree, Format, Kept, Names, Options, Reading, arrays, compare, degree, filled_model,
+    Degree, Format, Kept, Names, Options, Reading, arrays, compare, degree, filled, filled_model,
     glb_write, ply,
 };
 use crate::mesh::Mesh;
@@ -581,6 +581,55 @@ fn answer(model: &Model, notes: &[String], new: impl Fn(u32) -> bool) -> Reply {
 
 // region: save and export
 
+// --------------------------------------------------------------------------------
+/// Gives parts of the opened file all that it holds for them and a work folder
+/// leaves in it, for a command that makes new elements of them and their values
+/// with them. Returns notes on values that did not come along, and what the
+/// mirror modifiers of the file do beyond mirroring, by part number and axis.
+// --------------------------------------------------------------------------------
+pub fn take_values(
+    root: &Path,
+    context: &mut Context,
+    model: &mut Model,
+    ids: &[u32],
+) -> Result<(Vec<String>, Value), String> {
+    // A folder in which nothing was opened holds all of its parts.
+    let Some(source) = model.sources.iter().find(|source| source.opened) else {
+        return Ok((Vec::new(), Value::Null));
+    };
+
+    let copy = root.join(&source.file);
+    let format = Format::of(&copy)?;
+    let original = fs::read(&copy).map_err(|e| format!("{}: {e}", copy.display()))?;
+    let same = fs::read(&source.from).is_ok_and(|beside| beside == original);
+    // While the original is the same, Blender opens that one, so that the paths it has beside it still fit.
+    let file = match (format, same) {
+        (Format::Blend, true) => PathBuf::from(&source.from),
+        _ => copy,
+    };
+    let options = Options {
+        scale: source.scale,
+        up: Some(model.up),
+    };
+    let name = file.file_stem().and_then(|s| s.to_str()).unwrap_or("part");
+    let (map, then) = read(context, &mut None, format, &file, name, options)?;
+
+    let mut notes = Vec::new();
+    for &id in ids {
+        let (Some(from), Some(part)) = (then.model.part(id), model.part_mut(id)) else {
+            continue;
+        };
+        let (mesh, lost) = filled(part, &from.mesh)?;
+        notes.extend(lost.iter().map(|lost| format!("{}: {lost}", part.name)));
+        part.mesh = mesh;
+    }
+    let settings = match &map {
+        Map::Blend(blend) => blend.mirror_settings(),
+        _ => None,
+    };
+    Ok((notes, settings.unwrap_or_default()))
+}
+
 fn save(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
     let folder = work_folder(args, context)?;
     let (state, model, shaping, selections) = folder.read(|view| {
@@ -678,6 +727,8 @@ fn save(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         ));
     }
     let tints = select::tints(&now, &selections);
+    let mirrored = shaping.values.get("mirrored").and_then(Value::as_object);
+    let mirrored = mirrored.cloned().unwrap_or_default();
     let temporary = temporary(context, &out)?;
     let kept = match map {
         Map::Glb(map) => {
@@ -712,6 +763,7 @@ fn save(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
                 scale,
                 home,
                 turned: &back.moved,
+                mirrored: &mirrored,
                 tints: &tints,
             };
             let more = map.save(blender, &request)?;

@@ -1085,6 +1085,15 @@ impl Working {
         found.unwrap_or(&Value::Null)
     }
 
+    // ----------------------------------------------------------------------
+    /// The axes that each part was mirrored across, by part number; Null
+    /// where none was. What was found on a half can be told apart by it.
+    // ----------------------------------------------------------------------
+    pub fn mirrorings(&self) -> &Value {
+        let found = self.data.shaping.values.get(crate::mirror::MIRRORED);
+        found.unwrap_or(&Value::Null)
+    }
+
     // endregion: selections and settings
 
     // region: surfaces

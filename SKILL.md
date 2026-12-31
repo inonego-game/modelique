@@ -36,6 +36,7 @@ The sections are `make`, `mesh`, `weathering` and `texture`. Only `mesh` has com
 | keep parts as they are | `mesh lock <names>`, `mesh unlock <names>` |
 | keep left and right alike | `symmetry x\|y\|z\|none [part...]` |
 | say which side is the front | `mesh front <-y\|+y\|-x\|+x>` |
+| make a half part whole | `mesh mirror [part...]` |
 | put one point on an edge | `mesh cut <part> --edge a,b` |
 | make faces on a model, or close a gap | `mesh knit load`, `knit plan`, `knit mark`, `knit fill` - read [references/mesh-knit.md](references/mesh-knit.md) first |
 | give a part more or fewer rows | `mesh knit set`, after a plan with a line across them - read the same first |
@@ -106,7 +107,8 @@ modelique symmetry none --work w --state 2              off for all parts
   changes one side only.
 - It works on an empty part too. Turn it on before `knit fill`, and both halves are made, as real points.
 - A selection holds only the side that was picked; its lock counts for both.
-- Mirror modifiers are not read. A file that holds one half comes in as that half, and a note says so.
+- Mirror modifiers are not read. A file that holds one half comes in as that half, and a note says so;
+  `mesh mirror` makes it whole.
 
 ## Opening
 

@@ -18,7 +18,7 @@ use std::io::{BufRead, BufReader, PipeReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 
 use super::{Degree, Reading, degree};
 use crate::mesh::{Attribute, Domain, Mesh, Mix, Shape, Uv, Values, Weights};
@@ -333,12 +333,37 @@ pub struct Save<'a> {
     pub turned: &'a HashSet<u32>,
 
     // ----------------------------------------------------------------------
+    /// The parts that were made whole, each with the axes of its mirrors.
+    /// Their mirror modifiers across those are turned off.
+    // ----------------------------------------------------------------------
+    pub mirrored: &'a Map<String, Value>,
+
+    // ----------------------------------------------------------------------
     /// The color of each face in a selection, by part and face numbers.
     // ----------------------------------------------------------------------
     pub tints: &'a HashMap<u32, BTreeMap<u32, [u8; 3]>>,
 }
 
 impl Blend {
+    // ----------------------------------------------------------------------
+    /// What the mirror modifiers of the file do beyond mirroring, by part
+    /// number and axis; None where none does.
+    // ----------------------------------------------------------------------
+    pub(crate) fn mirror_settings(&self) -> Option<Value> {
+        let found: Map<String, Value> = self
+            .parts
+            .iter()
+            .enumerate()
+            .filter(|(_, spec)| {
+                spec["mirror"]
+                    .as_object()
+                    .is_some_and(|moves| !moves.is_empty())
+            })
+            .map(|(number, spec)| (number.to_string(), spec["mirror"].clone()))
+            .collect();
+        (!found.is_empty()).then(|| Value::Object(found))
+    }
+
     // ----------------------------------------------------------------------
     /// Put the meshes of the model into the file in the place of those that
     /// were read from it, and write it. Returns what of the file could not be
@@ -353,6 +378,7 @@ impl Blend {
             scale,
             home,
             turned,
+            mirrored,
             tints,
         } = save;
         let desk = blender.desk()?;
@@ -379,6 +405,9 @@ impl Blend {
             }
             if turned.contains(&(number as u32)) {
                 request["turned"] = json!(true);
+            }
+            if let Some(made) = mirrored.get(&number.to_string()) {
+                request["mirrored"] = made.clone();
             }
             request["tints"] = painted(tints.get(&(number as u32)));
             parts.push(request);

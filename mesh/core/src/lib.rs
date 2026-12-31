@@ -83,6 +83,9 @@ pub mod pose;
 // ============================================================
 pub mod rebuild;
 
+// The command that makes half parts whole.
+mod mirror;
+
 // The commands that name and lock parts of a mesh.
 mod select;
 
@@ -119,6 +122,7 @@ pub const HANDS: usize = 4;
 /// `mesh <name>`.
 // --------------------------------------------------------------------------------
 pub const COMMANDS: &[Command] = &[
+    mirror::MIRROR,
     select::SELECT,
     select::LIST,
     select::LOCK,

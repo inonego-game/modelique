@@ -125,8 +125,55 @@ fn read_frame(found: &Value) -> Option<Frame> {
 // Keep which way is what on a surface. How long a unit is follows from the points, wherever these
 // are by then.
 pub(crate) fn put_frame(edit: &mut Editing, body: Body, frame: &Frame) -> Result<(), String> {
-    let kept = json!({ "front": frame.front, "out": frame.out, "middle": frame.middle, "alike": frame.alike });
+    let mut kept = json!({ "front": frame.front, "out": frame.out, "middle": frame.middle, "alike": frame.alike });
+    if body == Body::Mesh && !edit.mirrorings().is_null() {
+        kept["mirrored"] = edit.mirrorings().clone();
+    }
     edit.set_note(NAME, &note_of(body), kept)
+}
+
+// The frame kept for a surface. The plane in the middle of a half is not that of the whole, so where
+// a part that the unit is measured on was mirrored since it was found, that of the mesh is found anew,
+// on the pieces those points are on, as `mark` finds it.
+fn kept_frame(working: &Working, rules: &Rules, body: Body) -> Result<Option<Frame>, String> {
+    let found = working.note(NAME, &note_of(body));
+    let Some(frame) = read_frame(found) else {
+        return Ok(None);
+    };
+    if body != Body::Mesh {
+        return Ok(Some(frame));
+    }
+    let places = working.places(NAME, body);
+    let mirrored = places
+        .iter()
+        .filter(|(name, _)| rules.unit.contains(name))
+        .flat_map(|(_, place)| place.spot.corners)
+        .any(|v| {
+            let part = working.parts()[working.seat(v).part].id.to_string();
+            found["mirrored"][&part] != working.mirrorings()[&part]
+        });
+    if !mirrored {
+        return Ok(Some(frame));
+    }
+    let co = working.points_of(body)?;
+    let picks: HashMap<String, V3> = places
+        .iter()
+        .map(|(name, place)| (name.clone(), place.spot.of(co)))
+        .collect();
+    let on = ends(rules, body, &picks)?;
+    let triangles = working.triangles_of(body);
+    let (first, _) = plane(working, body, rules, &largest(co, &triangles))?;
+    let unit = distance(on[0], on[1]);
+    let near = Form::new(co, triangles, &on, Frame { unit, ..first });
+    Ok(Some(plane(working, body, rules, &near.skin)?.0))
+}
+
+// Keep the frame of the mesh as it holds now, before the shape is changed.
+pub(crate) fn renew(edit: &mut Editing, rules: &Rules) -> Result<(), String> {
+    match kept_frame(edit, rules, Body::Mesh)? {
+        Some(frame) => put_frame(edit, Body::Mesh, &frame),
+        None => Ok(()),
+    }
 }
 
 // The front of the folder, before the plane in the middle is known. A source may look another way.
@@ -275,7 +322,7 @@ pub(crate) fn read<'a>(
     rules: &Rules,
     body: Body,
 ) -> Result<Option<Marked<'a>>, String> {
-    let Some(frame) = read_frame(working.note(NAME, &note_of(body))) else {
+    let Some(frame) = kept_frame(working, rules, body)? else {
         return Ok(None);
     };
     let co = working.points_of(body)?;
@@ -392,10 +439,14 @@ pub(crate) fn mark(
     let triangles = edit.triangles_of(body);
     let mut said = Vec::new();
 
-    let known = read_frame(edit.note(NAME, &note_of(body)));
     let is_unit = |name: &String| rules.unit.contains(name);
-    let anew = known.is_none() || front.is_some() || picked.iter().any(|(name, _)| is_unit(name));
-    let (mut frame, mut apart) = match known.filter(|_| !anew) {
+    // What is found anew anyway does not ask for what is kept, which the old unit points may not give.
+    let anew = front.is_some() || picked.iter().any(|(name, _)| is_unit(name));
+    let known = match anew {
+        true => None,
+        false => kept_frame(edit, &rules, body)?,
+    };
+    let (mut frame, mut apart) = match known {
         Some(frame) => (frame, None),
         None => plane(edit, body, &rules, &largest(&co, &triangles))?,
     };

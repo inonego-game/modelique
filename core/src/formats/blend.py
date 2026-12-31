@@ -377,6 +377,7 @@ def read(request, folder):
         if obj in meshes:
             spec["materials"] = [slot.material.name if slot.material else "" for slot in obj.material_slots]
             np.savez(os.path.join(folder, f"part_{number}.npz"), **read_mesh(obj, scale, spec))
+            spec["mirror"] = mirror_settings(obj)
             if obj.modifiers:
                 notes.append(f"{obj.name}: modifiers are not applied, the base mesh is read: "
                              + ", ".join(m.name for m in obj.modifiers))
@@ -784,6 +785,68 @@ def write_normals(me, spec, g):
 # endregion: values
 
 
+def same_plane(obj, other, axis):
+    """Whether the plane across `axis` of `other` is the plane of `obj` itself."""
+    # An object that is flat along an axis has no inverse, and must still open.
+    there = obj.matrix_world.inverted_safe() @ other.matrix_world
+    return abs(there.translation[axis]) < 1e-4 and abs(there.col[axis].to_3d().normalized()[axis]) > 1 - 1e-6
+
+
+def mirrors_of(obj, axis):
+    return [m for m in obj.modifiers if m.type == "MIRROR" and m.use_axis[axis]]
+
+
+def mirror_settings(obj):
+    """What the mirror modifiers of `obj` do beyond mirroring, by axis: to the UVs of the side they make, and whether
+    they leave both sides in the same vertex groups."""
+    found = {}
+    for axis in range(3):
+        for m in mirrors_of(obj, axis):
+            if not m.show_viewport or m.mirror_object and not same_plane(obj, m.mirror_object, axis):
+                continue
+            moves = [m.use_mirror_u, m.use_mirror_v, m.mirror_offset_u, m.mirror_offset_v, m.offset_u, m.offset_v,
+                     m.use_mirror_udim, not m.use_mirror_vertex_groups]
+            if any(moves[:6]) or moves[7]:
+                found["xyz"[axis]] = [float(value) for value in moves]
+    return found
+
+
+def unmirror(obj, axis):
+    """Turn off what the mirror modifiers of `obj` do across `axis` of its own coordinates."""
+    notes = []
+    for mirror in mirrors_of(obj, axis):
+        # Across another plane the modifier does something else than what was done here.
+        if mirror.mirror_object and not same_plane(obj, mirror.mirror_object, axis):
+            flat = min(map(abs, obj.matrix_world.to_scale())) < 1e-8
+            why = "may mirror across another plane, as the object is flat," if flat else "mirrors across another plane"
+            notes.append(f"{obj.name}: the modifier {mirror.name} {why} and is left as it was")
+            continue
+        name = mirror.name
+        mirror.use_axis[axis] = False
+        if not any(mirror.use_axis):
+            obj.modifiers.remove(mirror)
+        notes.append(f"{obj.name}: the modifier {name} no longer mirrors across {'xyz'[axis]}, "
+                     "as the mesh has both sides itself")
+    return notes
+
+
+def unmask(obj, spec, g):
+    """A shape key that a group of one side masks moves nothing on the other, whose points are in the group of that
+    side. The model holds what each key showed, so where the mask would hide that, the key is written without it."""
+    notes = []
+    keys = obj.data.shape_keys
+    for key in keys.key_blocks if keys else []:
+        if key.vertex_group not in spec["groups"] or key.name not in spec["shapes"] or "joints" not in g:
+            continue
+        moves = g[f"shape_{spec['shapes'].index(key.name)}"].reshape(-1, 3).any(axis=1)
+        inside = (g["joints"] == spec["groups"].index(key.vertex_group)) & (g["weights"] > 0)
+        if (moves & ~inside.reshape(len(moves), -1).any(axis=1)).any():
+            notes.append(f"{obj.name}: the shape key {key.name} was masked by {key.vertex_group}, which holds one "
+                         "side; it is not masked any more and moves what it showed, on both sides")
+            key.vertex_group = ""
+    return notes
+
+
 def bound_to(obj):
     """The modifiers that hold on to the faces of `obj` as they were."""
     return [f"{other.name}: {m.name}" for other in bpy.data.objects for m in other.modifiers
@@ -854,10 +917,19 @@ def save(request, folder):
             for obj, _, _ in same:
                 obj.data = target
             obj, spec, g = same[0]
+            if spec.get("mirrored"):
+                notes += unmask(obj, spec, g)
             if spec["mode"] == "points":
                 move(obj, spec, g, scale)
             else:
                 notes += rebuild(obj, spec, g, scale)
+
+    # A part that was made whole has both sides itself: its mirror would make them a second time.
+    for spec in request["parts"]:
+        obj = bpy.data.objects.get(spec["name"]) if spec.get("mirrored") else None
+        if obj is not None:
+            for axis in spec["mirrored"]:
+                notes += unmirror(obj, "xyz".index(axis))
 
     materials = {material.name: material for material in bpy.data.materials if not material.library}
     for spec, g in added:

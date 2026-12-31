@@ -514,6 +514,7 @@ fn move_point(args: &Args, context: &mut Context) -> Result<Reply, Failure> {
         context.notice(line)
     })?;
     let rules = marked::rules(&edit)?;
+    marked::renew(&mut edit, &rules)?;
     let marked =
         marked::read(&edit, &rules, Body::Mesh)?.ok_or("no points are marked on the mesh yet")?;
     let unit = marked.form.frame.unit;

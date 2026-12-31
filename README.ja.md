@@ -151,6 +151,7 @@ Codex では代わりに `$HOME/.agents/skills/modelique` を使います。
 | `daemon status`、`daemon stop` | グラフィックカードを開いたままにするプロセス |
 | `mesh select`、`list`、`lock`、`unlock` | 場所に名前を付ける、一覧、固定、解除 |
 | `mesh source`、`new`、`front` | 点を保つモデル、空のパーツ、正面の向き |
+| `mesh mirror` | 半分のパーツを全体にする |
 | `mesh cut`、`check` | エッジに点を入れる、検査(参照モデルとの比較も) |
 | `mesh comb check`、`keep`、`tidy` | 不ぞろいなエッジの流れを見つけて整える |
 | `mesh mold mark`、`measure`、`move`、`fit` | 点の指定、計測、形の変更、別のモデルへの適合 |
@@ -174,7 +175,7 @@ Codex では代わりに `$HOME/.agents/skills/modelique` を使います。
 
 - modelique はエッジの行き先を決めません。あなたかエージェントが決め、画像を見て結果を判断します。
 - `comb` は、線の途中の極のような壊れた配置は直せません。先に面を変えてください。
-- 対称は自分で入れるまで切れています。ミラーモディファイアーは読みません。
+- 対称は自分で入れるまで切れています。ミラーモディファイアーは読みません。半分は `mesh mirror` で全体にします。
 - 新しい面や点には UV、ウェイト、シェイプキーがないことがあります。何がないままかは `save` が知らせます。
 
 ## ライセンス

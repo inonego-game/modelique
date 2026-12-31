@@ -149,6 +149,7 @@ Codex는 `$HOME/.agents/skills/modelique`를 씁니다.
 | `daemon status`, `daemon stop` | 그래픽카드를 열어 두는 프로세스 |
 | `mesh select`, `list`, `lock`, `unlock` | 자리에 이름 붙이기, 목록, 잠그기, 풀기 |
 | `mesh source`, `new`, `front` | 점을 붙여 둘 모델, 빈 파트, 앞쪽 |
+| `mesh mirror` | 반쪽 파트를 온전하게 만들기 |
 | `mesh cut`, `check` | 엣지에 점 넣기, 검사(참고 모델과의 비교도) |
 | `mesh comb check`, `keep`, `tidy` | 고르지 않은 엣지 흐름 찾고 고르기 |
 | `mesh mold mark`, `measure`, `move`, `fit` | 점 찍기, 재기, 모양 바꾸기, 다른 모델에 맞추기 |
@@ -172,7 +173,7 @@ Codex는 `$HOME/.agents/skills/modelique`를 씁니다.
 
 - modelique는 엣지가 어디로 갈지 정하지 않습니다. 사용자나 에이전트가 정하고, 그림을 보고 결과를 판단합니다.
 - `comb`는 선 중간의 극점처럼 틀린 배치는 고치지 못합니다. 면을 먼저 바꾸세요.
-- 대칭은 켜기 전에는 꺼져 있고, 거울 모디파이어는 읽지 않습니다.
+- 대칭은 켜기 전에는 꺼져 있고, 거울 모디파이어는 읽지 않습니다. 반쪽은 `mesh mirror`로 온전하게 만듭니다.
 - 새 면과 점에는 UV, 웨이트, 셰이프 키가 없을 수 있습니다. 없이 남는 것은 `save`가 알려 줍니다.
 
 ## 라이선스

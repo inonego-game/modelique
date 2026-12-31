@@ -144,6 +144,7 @@ Codex 请改用 `$HOME/.agents/skills/modelique`。
 | `daemon status`、`daemon stop` | 让显卡保持打开的进程 |
 | `mesh select`、`list`、`lock`、`unlock` | 给位置命名、列出、锁定、解锁 |
 | `mesh source`、`new`、`front` | 点所贴附的模型、空部件、正面方向 |
+| `mesh mirror` | 把半个部件补成完整的 |
 | `mesh cut`、`check` | 在边上加点；检查，也可对照参考模型 |
 | `mesh comb check`、`keep`、`tidy` | 找出并理顺不均匀的边走向 |
 | `mesh mold mark`、`measure`、`move`、`fit` | 标点、测量、改形、套到另一个模型 |
@@ -166,7 +167,7 @@ Codex 请改用 `$HOME/.agents/skills/modelique`。
 
 - modelique 不决定边往哪里走。由你或你的智能体决定，并根据图片判断结果。
 - `comb` 无法修复错误的布线，例如线中间的极点。请先改面。
-- 对称在你打开之前是关闭的，镜像修改器不会被读取。
+- 对称在你打开之前是关闭的，镜像修改器不会被读取。用 `mesh mirror` 把半个部件补全。
 - 新的面和点可能没有 UV、权重或形态键。`save` 会说明哪些缺失。
 
 ## 许可

@@ -75,6 +75,7 @@ fn stand(edit: &mut Editing, rules: &Rules) -> Result<Pose, String> {
             body.name()
         )
     };
+    marked::renew(edit, rules)?;
     let (pose, frame) = {
         let mesh = marked::read(edit, rules, Body::Mesh)?.ok_or_else(|| lacking(Body::Mesh))?;
         let source =

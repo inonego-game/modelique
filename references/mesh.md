@@ -13,6 +13,7 @@ modelique mesh check [--region <name>] [--against source] [--top <n>]
 modelique mesh source <file|file:objects|part,...>
 modelique mesh new <name> --source <file|part,...>
 modelique mesh front <-y|+y|-x|+x>
+modelique mesh mirror [part...] [--axis x|y|z]
 ```
 
 Commands that change something take `--state <n>` (see [SKILL.md](../SKILL.md#the-state-number)).
@@ -63,6 +64,28 @@ Turn on symmetry before filling where both halves shall be alike (`symmetry x <p
 
 Views, and the words front, back, side and out, are counted from the front, which is `-y` as in Blender. For a model
 that looks another way, `mesh front +x` and so on.
+
+## A half made whole
+
+`mesh mirror` makes the other side of a half as a mirror of the one there is, as real points and faces:
+
+```
+modelique mesh mirror Head --work w --state 1
+```
+
+- The plane goes through the origin of the part, across `--axis` (x) of its own coordinates, as that of a mirror
+  modifier does. Without parts, every part whose points are on one side only is made whole.
+- Points on the plane stay one point for both sides. A face that lies in the plane would be inside the whole, so it
+  goes, and the command says how many did.
+- UVs, normals, weights, shape keys, seams and selections come along; groups named for a side (`.L`, `_R`, `Left`) go
+  over to the group of the other side, and points on the plane take half of each. Where a mirror modifier moved the UVs
+  of its side or left the groups as they are, so does the command.
+- Where the surface runs smooth across the plane, the normals of its two sides are joined, so no crease shows in the
+  middle of an exported file. At a sharp edge, and on faces that a file shades flat, they stay apart.
+- `save` turns off the mirror modifier that made the other side before, so that it is not there twice. A modifier that
+  mirrors across another plane is left, and `save` says so. A shape key that a group of one side masked is written
+  without its mask, moving what it showed.
+- Afterwards both sides are edited on their own; turn on `symmetry` where they shall stay alike.
 
 ## Selecting
 

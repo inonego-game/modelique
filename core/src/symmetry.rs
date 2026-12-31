@@ -535,7 +535,7 @@ pub fn detect(part: &Part) -> Option<Axis> {
 // ------------------------------------------------------------
 /// How far a twin may be: a tenth of the usual edge length.
 // ------------------------------------------------------------
-fn tolerance(mesh: &Mesh) -> f64 {
+pub(crate) fn tolerance(mesh: &Mesh) -> f64 {
     let mut around = vec![(0.0, 0u32); mesh.co.len()];
     for face in 0..mesh.faces() {
         let corners = mesh.face(face);

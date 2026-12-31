@@ -16,12 +16,16 @@ use std::ops::Deref;
 
 use serde_json::{Map, Value, json};
 
+use modelique_core::carry::Origin;
 use modelique_core::folder::{Edit, Folder};
+use modelique_core::formats::turn_normals;
+use modelique_core::model::Model;
 use modelique_core::select::{POINTS, Selection, Selections};
 use modelique_core::shaping::BaseShape;
 
 use crate::faces::{Faults, Worse};
 use crate::mesh::Mesh;
+use crate::mirror::MIRRORED;
 use crate::pose::Pose;
 use crate::rebuild::{Rebuilt, away, finite, known};
 use crate::vec3::*;
@@ -155,12 +159,31 @@ impl Editing {
         }
     }
 
+    // A mirrored part holds its normals itself, so they turn here with its points, not when it is saved.
+    fn turn_held_normals(&self, model: &mut Model) {
+        let mirrored = self.working.data.shaping.values.get(MIRRORED);
+        for part in &mut model.parts {
+            let Some(before) = self.working.data.model.part(part.id()) else {
+                continue;
+            };
+            let held = mirrored.and_then(|kept| kept.get(part.id().to_string()));
+            if held.is_some() && part.mesh.co != before.mesh.co {
+                turn_normals(
+                    &mut part.mesh,
+                    &before.mesh,
+                    &Origin::identity(&before.mesh),
+                );
+            }
+        }
+    }
+
     // Write points that are as they will be.
     fn place(&mut self, co: &[V3]) -> Result<(), String> {
         let mut model = self.working.data.model.clone();
         if self.working.write(&mut model, co)? == 0 {
             return Ok(());
         }
+        self.turn_held_normals(&mut model);
         self.remember();
         self.edit.put_model(&model)?;
         // As they are stored, so that they are the same when read again.
