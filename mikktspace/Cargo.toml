@@ -1,0 +1,12 @@
+[package]
+name = "modelique-mikktspace"
+description = "Tangents for normal maps, by Morten Mikkelsen's MikkTSpace."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+
+[build-dependencies]
+cc.workspace = true

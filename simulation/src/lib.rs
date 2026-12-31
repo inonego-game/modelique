@@ -1,11 +1,11 @@
 /* BLOCK_HEADER_BEGIN =======================================================================
-파일명 : lib.rs
-수정일 : 2026-12-30
+File    : lib.rs
+Updated : 2026-12-30
 
-# 설명
+# Description
 Entry of the simulation part. Holds no solver yet.
 
-# 특이사항, 제약사항
+# Notes and constraints
 Clothes and trims call this part and never a solver directly, so that a solver can be exchanged.
 ========================================================================= BLOCK_HEADER_END */
 

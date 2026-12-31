@@ -1,11 +1,31 @@
 [workspace]
-members = ["simulation"]
+members = ["core", "daemon", "draw", "gpu", "maps", "mikktspace", "simulation"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
+
+# One version of each library for the whole workspace.
+[workspace.dependencies]
+modelique-core = { path = "core" }
+modelique-daemon = { path = "daemon" }
+modelique-draw = { path = "draw" }
+modelique-gpu = { path = "gpu" }
+modelique-mikktspace = { path = "mikktspace" }
+blake3 = "1.8"
+bytemuck = { version = "1.25", features = ["derive"] }
+cc = "1.2"
+crc32fast = "1.5"
+gltf = { version = "1.4", default-features = false, features = ["allow_empty_texture", "extras", "names", "utils"] }
+glam = { version = "0.30", features = ["bytemuck"] }
+png = "0.18"
+pollster = "1.0"
+serde_json = { version = "1.0", features = ["float_roundtrip", "preserve_order"] }
+toml = { version = "1.2", features = ["preserve_order"] }
+wgpu = "30"
+zune-jpeg = "0.5"
 
 # Sections (make, mesh, weathering) never have each other here; they pass files. What several of them use, such as
 # simulation, stands beside them.
@@ -16,6 +36,20 @@ version.workspace = true
 edition.workspace = true
 license.workspace = true
 publish.workspace = true
+
+[dependencies]
+modelique-core.workspace = true
+modelique-daemon.workspace = true
+modelique-draw.workspace = true
+modelique-gpu.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+# Runs the program itself. It stands with the other tests of core, but only this package is told where the program is.
+[[test]]
+name = "executable"
+path = "core/tests/executable/run.rs"
 
 [profile.release]
 lto = true

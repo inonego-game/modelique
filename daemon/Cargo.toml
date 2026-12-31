@@ -1,0 +1,17 @@
+[package]
+name = "modelique-daemon"
+description = "Keeps what is slow to open and runs commands in its place."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+modelique-core.workspace = true
+blake3.workspace = true
+serde_json.workspace = true
+
+# Runs itself as the program that the daemon is started from, so it has its own main.
+[[test]]
+name = "daemon"
+harness = false
